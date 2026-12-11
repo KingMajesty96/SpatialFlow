@@ -1,7 +1,7 @@
 
 --- a/ROG_MOD_NOTES.md	1970-01-01 00:00:00.000000000 +0000
-+++ b/ROG_MOD_NOTES.md	2026-12-11 03:31:21.708349183 +0000
-@@ -0,0 +1,20 @@
++++ b/ROG_MOD_NOTES.md	2026-12-11 05:24:19.550205435 +0000
+@@ -0,0 +1,26 @@
 +# SpatialFlow – ROG Phone 1 fork notes
 +Changes:
 +- Release builds are always signed (debug key fallback) – unsigned APKs cannot be installed.
@@ -22,6 +22,12 @@
 +## On-device build (Code on the Go)
 +Removed gradle/gradle-daemon-jvm.properties (forced a JetBrains JDK 21 download) and the foojay toolchain plugin, so Gradle uses the IDE's bundled JDK.
 +Lowered Gradle/Kotlin daemon memory (1.5 GB / 1 GB), disabled parallel builds, so the daemon can start on a phone.
++
++Full player: shows the custom background (with a light album-colour tint) when one is set.
++
++## Feature: custom colours and button size
++Settings > Appearance > Colors & buttons: accent, Library, header, nav bar, player buttons (hue/saturation/brightness/opacity), plus button size 70-150%.
++Files: ui/theme/CustomColors.kt (new); hooks in Theme.kt, MainActivity, FullPlayer, Settings/History/Account top bars.
 
 --- a/app/build.gradle	2026-12-01 14:14:50.000000000 +0000
 +++ b/app/build.gradle	2026-12-11 02:49:28.880402039 +0000
@@ -78,8 +84,27 @@
  
 
 --- a/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-11 03:00:41.155154047 +0000
-@@ -310,6 +310,7 @@
++++ b/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-11 05:24:19.545539421 +0000
+@@ -229,7 +229,8 @@
+                         }
+ 
+                         val navBarHeight by animateDpAsState(if (dynamicNavStyle) 64.dp else 80.dp, label = "navBarHeight")
+-                        val navIconSize by animateDpAsState(if (dynamicNavStyle) 34.dp else 26.dp, label = "navIconSize")
++                        val navButtonScale = com.codetrio.spatialflow.ui.theme.customButtonScale()
++                        val navIconSize by animateDpAsState(((if (dynamicNavStyle) 34f else 26f) * navButtonScale).dp, label = "navIconSize")
+                         val navElevation by animateDpAsState(if (dynamicNavStyle) 8.dp else 3.dp, label = "navElevation")
+                         val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
+ 
+@@ -247,7 +248,7 @@
+                                     val height = coordinates.size.height.toFloat()
+                                     playerViewModel.setBottomNavHeight(height)
+                                 },
+-                            containerColor = MaterialTheme.colorScheme.surfaceContainer,
++                            containerColor = com.codetrio.spatialflow.ui.theme.rememberCustomColor(com.codetrio.spatialflow.ui.theme.CustomColors.KEY_NAV) ?: MaterialTheme.colorScheme.surfaceContainer,
+                             tonalElevation = navElevation
+                         ) {
+                             val items = listOf(
+@@ -310,6 +311,7 @@
                      Box(
                          modifier = Modifier.fillMaxSize()
                      ) {
@@ -87,6 +112,22 @@
                          Box(
                              modifier = Modifier
                                  .fillMaxSize()
+@@ -426,6 +428,7 @@
+                                     )
+                                 }
+                                 composable("library") {
++                                    com.codetrio.spatialflow.ui.theme.LibraryColorScope {
+                                     LibraryScreen(
+                                         viewModel = playerViewModel,
+                                         onEditSong = { song ->
+@@ -442,6 +445,7 @@
+                                             }
+                                         }
+                                     )
++                                    }
+                                 }
+                                 composable("effects") {
+                                     EffectsScreenEntryPoint(viewmodel = playerViewModel)
 
 --- a/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt	2026-12-01 14:14:50.000000000 +0000
 +++ b/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt	2026-12-11 02:49:28.880485334 +0000
@@ -113,7 +154,16 @@
              .then(if (isLandscape) Modifier.padding(start = 88.dp) else Modifier)
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt	2026-12-11 03:00:41.157726875 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt	2026-12-11 05:24:19.547741956 +0000
+@@ -1013,7 +1013,7 @@
+             }
+         },
+         colors = TopAppBarDefaults.topAppBarColors(
+-            containerColor = MaterialTheme.colorScheme.surface,
++            containerColor = com.codetrio.spatialflow.ui.theme.headerColor(MaterialTheme.colorScheme.surface),
+             titleContentColor = MaterialTheme.colorScheme.onSurface,
+             navigationIconContentColor = MaterialTheme.colorScheme.onSurface
+         )
 @@ -1059,7 +1059,7 @@
      Column(
          modifier = Modifier
@@ -123,7 +173,7 @@
              .statusBarsPadding()
              .then(if (isLandscape) Modifier.padding(start = 88.dp) else Modifier)
              .nestedScroll(nestedScrollConnection)
-@@ -1698,6 +1698,10 @@
+@@ -1698,6 +1698,14 @@
                  add { HideNavLabelsRow(hideNavLabels, onHideNavLabelsChange) }
                  add { DynamicNavStyleRow(dynamicNavStyle, onDynamicNavStyleChange) }
              })
@@ -131,9 +181,38 @@
 +            // MOD: custom background
 +            SettingsHeader("Background")
 +            SettingsGroupCard(listOf { com.codetrio.spatialflow.ui.theme.CustomBackgroundSettings() })
++
++            // MOD: custom colours + button size
++            SettingsHeader("Colors & buttons")
++            SettingsGroupCard(listOf { com.codetrio.spatialflow.ui.theme.CustomColorSettings() })
          }
      }
  }
+@@ -2108,7 +2116,7 @@
+                 },
+                 scrollBehavior = scrollBehavior,
+                 colors = TopAppBarDefaults.largeTopAppBarColors(
+-                    containerColor = MaterialTheme.colorScheme.surface,
++                    containerColor = com.codetrio.spatialflow.ui.theme.headerColor(MaterialTheme.colorScheme.surface),
+                     scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
+                     titleContentColor = MaterialTheme.colorScheme.primary
+                 )
+
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/explore/AccountScreen.kt	2026-12-01 14:14:50.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/AccountScreen.kt	2026-12-11 05:24:19.547381996 +0000
+@@ -97,7 +97,11 @@
+                         Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
+                     }
+                 },
+-                scrollBehavior = scrollBehavior
++                scrollBehavior = scrollBehavior,
++                colors = TopAppBarDefaults.topAppBarColors(
++                    containerColor = com.codetrio.spatialflow.ui.theme.headerColor(MaterialTheme.colorScheme.surface),
++                    scrolledContainerColor = com.codetrio.spatialflow.ui.theme.headerColor(MaterialTheme.colorScheme.surfaceContainer)
++                )
+             )
+         }
+     ) { padding ->
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreScreen.kt	2026-12-01 14:14:50.000000000 +0000
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreScreen.kt	2026-12-11 03:00:41.156076964 +0000
@@ -147,6 +226,18 @@
              modifier = Modifier
                  .fillMaxWidth()
 
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/library/HistoryScreen.kt	2026-12-01 14:14:50.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/library/HistoryScreen.kt	2026-12-11 05:24:19.547269532 +0000
+@@ -65,7 +65,7 @@
+                     }
+                 },
+                 colors = TopAppBarDefaults.topAppBarColors(
+-                    containerColor = MaterialTheme.colorScheme.background
++                    containerColor = com.codetrio.spatialflow.ui.theme.headerColor(MaterialTheme.colorScheme.background)
+                 ),
+                 windowInsets = WindowInsets(0, 0, 0, 0)
+             )
+
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.kt	2026-12-01 14:14:50.000000000 +0000
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.kt	2026-12-11 03:00:41.157190381 +0000
 @@ -272,7 +272,7 @@
@@ -158,6 +249,104 @@
      ) { paddingValues ->
          Box(
              modifier = Modifier
+
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt	2026-12-01 14:14:50.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt	2026-12-11 05:24:19.548102402 +0000
+@@ -318,12 +318,21 @@
+         }
+     }
+ 
++    // MOD: when a custom background is set, show it (plus a light album-colour tint) instead of the solid colour
++    val customBgActive = com.codetrio.spatialflow.ui.theme.isCustomBackgroundActive()
++    val btnScale = com.codetrio.spatialflow.ui.theme.customButtonScale()
++    val btnColor = com.codetrio.spatialflow.ui.theme.rememberCustomColor(com.codetrio.spatialflow.ui.theme.CustomColors.KEY_BUTTONS)
++    val accentOverride = com.codetrio.spatialflow.ui.theme.rememberCustomColor(com.codetrio.spatialflow.ui.theme.CustomColors.KEY_ACCENT)
+     Box(
+         modifier = modifier
+             .fillMaxSize()
+-            .background(backgroundBrush)
++            .then(if (customBgActive) Modifier else Modifier.background(backgroundBrush))
+             .then(if (isQueueExpanded || isLyricsModeEnabled) Modifier else dragModifier) // Drag down anywhere to collapse
+     ) {
++        if (customBgActive) {
++            com.codetrio.spatialflow.ui.theme.CustomBackgroundLayer()
++            Box(Modifier.fillMaxSize().background(backgroundBrush, alpha = 0.30f))
++        }
+         val configuration = LocalConfiguration.current
+         val screenWidth = configuration.screenWidthDp.dp
+         val screenHeight = configuration.screenHeightDp.dp
+@@ -591,12 +600,12 @@
+                                 Modifier
+                                     .animateWidth(interactionSource)
+                                     .weight(1f)
+-                                    .height(76.dp)
++                                    .height((76f * btnScale).dp)
+                             },
+                             interactionSource = interactionSource,
+                             shape = RoundedCornerShape(cornerRadius),
+                             colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+-                                containerColor = contentColor.copy(alpha = if (isDark) 0.08f else 0.06f),
++                                containerColor = btnColor ?: contentColor.copy(alpha = if (isDark) 0.08f else 0.06f),
+                                 contentColor = contentColor
+                             ),
+                             contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+@@ -608,7 +617,7 @@
+                                 Icon(
+                                     painter = painterResource(id = R.drawable.ic_skip_previous),
+                                     contentDescription = "Previous Song",
+-                                    modifier = Modifier.size(36.dp)
++                                    modifier = Modifier.size((36f * btnScale).dp)
+                                 )
+                             }
+                         }
+@@ -633,12 +642,12 @@
+                                 Modifier
+                                     .animateWidth(interactionSource)
+                                     .weight(1.2f)
+-                                    .height(76.dp)
++                                    .height((76f * btnScale).dp)
+                             },
+                             interactionSource = interactionSource,
+                             shape = RoundedCornerShape(cornerRadius),
+                             colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+-                                containerColor = dynamicAccentColor,
++                                containerColor = btnColor ?: accentOverride ?: dynamicAccentColor,
+                                 contentColor = if (isDark) Color(0xFF1C1B1F) else Color.White
+                             ),
+                             contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+@@ -650,7 +659,7 @@
+                                 Icon(
+                                     painter = painterResource(id = if (uiState.isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
+                                     contentDescription = if (uiState.isPlaying) "Pause" else "Play",
+-                                    modifier = Modifier.size(42.dp)
++                                    modifier = Modifier.size((42f * btnScale).dp)
+                                 )
+                             }
+                         }
+@@ -675,12 +684,12 @@
+                                 Modifier
+                                     .animateWidth(interactionSource)
+                                     .weight(1f)
+-                                    .height(76.dp)
++                                    .height((76f * btnScale).dp)
+                             },
+                             interactionSource = interactionSource,
+                             shape = RoundedCornerShape(cornerRadius),
+                             colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+-                                containerColor = contentColor.copy(alpha = if (isDark) 0.08f else 0.06f),
++                                containerColor = btnColor ?: contentColor.copy(alpha = if (isDark) 0.08f else 0.06f),
+                                 contentColor = contentColor
+                             ),
+                             contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+@@ -692,7 +701,7 @@
+                                 Icon(
+                                     painter = painterResource(id = R.drawable.ic_skip_next),
+                                     contentDescription = "Next Song",
+-                                    modifier = Modifier.size(36.dp)
++                                    modifier = Modifier.size((36f * btnScale).dp)
+                                 )
+                             }
+                         }
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomBackground.kt	1970-01-01 00:00:00.000000000 +0000
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomBackground.kt	2026-12-11 03:00:52.469827726 +0000
@@ -346,6 +535,288 @@
 +        }
 +    }
 +}
+
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt	2026-12-11 05:24:19.520361878 +0000
+@@ -0,0 +1,253 @@
++package com.codetrio.spatialflow.ui.theme
++
++import android.content.Context
++import androidx.compose.foundation.border
++import androidx.compose.foundation.background
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.shape.CircleShape
++import androidx.compose.material3.AlertDialog
++import androidx.compose.material3.ColorScheme
++import androidx.compose.material3.ExperimentalMaterial3ExpressiveApi
++import androidx.compose.material3.MaterialExpressiveTheme
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.MotionScheme
++import androidx.compose.material3.OutlinedButton
++import androidx.compose.material3.Slider
++import androidx.compose.material3.Text
++import androidx.compose.material3.TextButton
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.graphics.Color
++import androidx.compose.ui.graphics.luminance
++import androidx.compose.ui.graphics.toArgb
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.unit.dp
++import androidx.core.content.edit
++
++/**
++ * MOD: user-customisable accent / area colours (alpha supported) and button size.
++ * Colours are stored as an 8-digit AARRGGBB hex string; empty = app default.
++ */
++object CustomColors {
++    const val KEY_ACCENT = "cc_accent"
++    const val KEY_LIBRARY = "cc_library"
++    const val KEY_HEADER = "cc_header"
++    const val KEY_NAV = "cc_nav"
++    const val KEY_BUTTONS = "cc_buttons"
++    const val KEY_BUTTON_SCALE = "cc_button_scale"
++
++    fun parse(s: String): Color? = if (s.isBlank()) null else try {
++        Color(java.lang.Long.parseLong(s, 16).toInt())
++    } catch (_: Throwable) { null }
++
++    fun format(c: Color): String = String.format("%08X", c.toArgb())
++}
++
++private fun prefsOf(ctx: Context) = ctx.getSharedPreferences(CustomBackground.PREFS, Context.MODE_PRIVATE)
++
++@Composable
++fun rememberCustomColor(key: String): Color? {
++    val ctx = LocalContext.current
++    val prefs = remember(ctx) { prefsOf(ctx) }
++    val s by prefs.observeKey(key, "")
++    return remember(s) { CustomColors.parse(s) }
++}
++
++@Composable
++fun customButtonScale(): Float {
++    val ctx = LocalContext.current
++    val prefs = remember(ctx) { prefsOf(ctx) }
++    val scale by prefs.observeKey(CustomColors.KEY_BUTTON_SCALE, 1f)
++    return scale
++}
++
++@Composable
++fun headerColor(default: Color): Color = rememberCustomColor(CustomColors.KEY_HEADER) ?: default
++
++fun ColorScheme.applyAccent(accent: Color?): ColorScheme {
++    if (accent == null) return this
++    val on = if (accent.copy(alpha = 1f).luminance() > 0.5f) Color(0xFF1C1B1F) else Color.White
++    val container = accent.copy(alpha = accent.alpha * 0.35f)
++    return copy(
++        primary = accent,
++        onPrimary = on,
++        primaryContainer = container,
++        onPrimaryContainer = onSurface,
++        secondaryContainer = container,
++        onSecondaryContainer = onSurface
++    )
++}
++
++/** Wrap the Library screen so its cards/surfaces use the user's Library colour. */
++@OptIn(ExperimentalMaterial3ExpressiveApi::class)
++@Composable
++fun LibraryColorScope(content: @Composable () -> Unit) {
++    val c = rememberCustomColor(CustomColors.KEY_LIBRARY)
++    if (c == null) {
++        content()
++        return
++    }
++    val cs = MaterialTheme.colorScheme
++    MaterialExpressiveTheme(
++        colorScheme = cs.copy(
++            surfaceContainer = c,
++            surfaceContainerHigh = c,
++            surfaceContainerHighest = c,
++            surfaceVariant = c
++        ),
++        shapes = MaterialTheme.shapes,
++        typography = MaterialTheme.typography,
++        motionScheme = MotionScheme.expressive(),
++        content = content
++    )
++}
++
++@Composable
++fun CustomColorSettings() {
++    val ctx = LocalContext.current
++    val prefs = remember(ctx) { prefsOf(ctx) }
++    val scale by prefs.observeKey(CustomColors.KEY_BUTTON_SCALE, 1f)
++
++    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
++        ColorRow("Accent color", "Buttons, sliders, highlights", CustomColors.KEY_ACCENT)
++        ColorRow("Library", "Cards and lists in Library", CustomColors.KEY_LIBRARY)
++        ColorRow("Header", "Top bars", CustomColors.KEY_HEADER)
++        ColorRow("Navigation bar", "Bottom bar", CustomColors.KEY_NAV)
++        ColorRow("Player buttons", "Play, previous, next", CustomColors.KEY_BUTTONS)
++
++        Text(
++            "Button size: ${(scale * 100).toInt()}%",
++            style = MaterialTheme.typography.bodyLarge,
++            modifier = Modifier.padding(top = 12.dp)
++        )
++        Slider(
++            value = scale,
++            onValueChange = { prefs.edit { putFloat(CustomColors.KEY_BUTTON_SCALE, it) } },
++            valueRange = 0.7f..1.5f
++        )
++        OutlinedButton(onClick = {
++            prefs.edit {
++                putString(CustomColors.KEY_ACCENT, "")
++                putString(CustomColors.KEY_LIBRARY, "")
++                putString(CustomColors.KEY_HEADER, "")
++                putString(CustomColors.KEY_NAV, "")
++                putString(CustomColors.KEY_BUTTONS, "")
++                putFloat(CustomColors.KEY_BUTTON_SCALE, 1f)
++            }
++        }) { Text("Reset colors and sizes") }
++    }
++}
++
++@Composable
++private fun ColorRow(title: String, subtitle: String, key: String) {
++    val ctx = LocalContext.current
++    val prefs = remember(ctx) { prefsOf(ctx) }
++    val value by prefs.observeKey(key, "")
++    val color = CustomColors.parse(value)
++    var open by remember { mutableStateOf(false) }
++
++    Row(
++        Modifier.fillMaxWidth().clickable { open = true }.padding(vertical = 8.dp),
++        horizontalArrangement = Arrangement.SpaceBetween,
++        verticalAlignment = Alignment.CenterVertically
++    ) {
++        Column(Modifier.weight(1f)) {
++            Text(title, style = MaterialTheme.typography.bodyLarge)
++            Text(
++                if (color == null) "$subtitle (default)" else subtitle,
++                style = MaterialTheme.typography.bodyMedium,
++                color = MaterialTheme.colorScheme.onSurfaceVariant
++            )
++        }
++        Box(
++            Modifier
++                .size(36.dp)
++                .clip(CircleShape)
++                .background(color ?: Color.Transparent)
++                .border(1.dp, MaterialTheme.colorScheme.outline, CircleShape)
++        )
++    }
++
++    if (open) {
++        ColorPickerDialog(
++            title = title,
++            initial = color,
++            onApply = { c ->
++                prefs.edit { putString(key, CustomColors.format(c)) }
++                open = false
++            },
++            onReset = {
++                prefs.edit { putString(key, "") }
++                open = false
++            },
++            onDismiss = { open = false }
++        )
++    }
++}
++
++@Composable
++private fun ColorPickerDialog(
++    title: String,
++    initial: Color?,
++    onApply: (Color) -> Unit,
++    onReset: () -> Unit,
++    onDismiss: () -> Unit
++) {
++    val start = initial ?: Color(0xFF7C4DFF)
++    val hsv0 = remember { FloatArray(3).also { android.graphics.Color.colorToHSV(start.toArgb(), it) } }
++    var h by remember { mutableStateOf(hsv0[0]) }
++    var s by remember { mutableStateOf(hsv0[1]) }
++    var v by remember { mutableStateOf(hsv0[2]) }
++    var a by remember { mutableStateOf(start.alpha) }
++    val current = Color(
++        android.graphics.Color.HSVToColor((a * 255).toInt().coerceIn(0, 255), floatArrayOf(h, s, v))
++    )
++
++    AlertDialog(
++        onDismissRequest = onDismiss,
++        title = { Text(title) },
++        text = {
++            Column {
++                Row(Modifier.fillMaxWidth()) {
++                    Box(Modifier.weight(1f).height(48.dp).background(Color.White)) {
++                        Box(Modifier.fillMaxSize().background(current))
++                    }
++                    Box(Modifier.weight(1f).height(48.dp).background(Color.Black)) {
++                        Box(Modifier.fillMaxSize().background(current))
++                    }
++                }
++                Text("Hue", style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 8.dp))
++                Slider(value = h, onValueChange = { h = it }, valueRange = 0f..360f)
++                Text("Saturation", style = MaterialTheme.typography.bodyMedium)
++                Slider(value = s, onValueChange = { s = it }, valueRange = 0f..1f)
++                Text("Brightness", style = MaterialTheme.typography.bodyMedium)
++                Slider(value = v, onValueChange = { v = it }, valueRange = 0f..1f)
++                Text("Opacity ${(a * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
++                Slider(value = a, onValueChange = { a = it }, valueRange = 0f..1f)
++                Text("#" + CustomColors.format(current), style = MaterialTheme.typography.bodySmall)
++            }
++        },
++        confirmButton = { TextButton(onClick = { onApply(current) }) { Text("Apply") } },
++        dismissButton = {
++            Row {
++                TextButton(onClick = onReset) { Text("Default") }
++                TextButton(onClick = onDismiss) { Text("Cancel") }
++            }
++        }
++    )
++}
+
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt	2026-12-01 14:14:50.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt	2026-12-11 05:24:19.544969154 +0000
+@@ -243,6 +243,12 @@
+         }
+     }
+ 
++    // MOD: user accent colour override
++    val accentStr by prefs.observeKey(CustomColors.KEY_ACCENT, "")
++    val customizedScheme = remember(colorScheme, accentStr) {
++        colorScheme.applyAccent(CustomColors.parse(accentStr))
++    }
++
+     val view = LocalView.current
+     if (!view.isInEditMode) {
+         SideEffect {
+@@ -255,7 +261,7 @@
+     }
+ 
+     MaterialExpressiveTheme(
+-        colorScheme = colorScheme,
++        colorScheme = customizedScheme,
+         typography = Typography,
+         motionScheme = MotionScheme.expressive(),
+         content = content
 
 --- a/gradle/gradle-daemon-jvm.properties	2026-12-01 14:14:50.000000000 +0000
 +++ b/gradle/gradle-daemon-jvm.properties	1970-01-01 00:00:00.000000000 +0000
