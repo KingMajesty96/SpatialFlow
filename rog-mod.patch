@@ -1,7 +1,7 @@
 diff -ruN a/ROG_MOD_NOTES.md b/ROG_MOD_NOTES.md
 --- a/ROG_MOD_NOTES.md	1970-01-01 00:00:00.000000000 +0000
-+++ b/ROG_MOD_NOTES.md	2026-12-11 16:32:30.148761739 +0000
-@@ -0,0 +1,50 @@
++++ b/ROG_MOD_NOTES.md	2026-12-11 16:53:20.785673514 +0000
+@@ -0,0 +1,68 @@
 +# SpatialFlow – ROG Phone 1 fork notes
 +Changes:
 +- Release builds are always signed (debug key fallback) – unsigned APKs cannot be installed.
@@ -52,9 +52,27 @@ diff -ruN a/ROG_MOD_NOTES.md b/ROG_MOD_NOTES.md
 +## Play button colour
 +Full player: the centre play/pause button now uses the same translucent fill and icon colour as Previous / Next
 +(or the custom Buttons colour if set). The custom Accent colour no longer applies to the play button.
++
++## Device library: albums, artists, folders, local recap
++Library tabs (offline build): Device Files (songs), Local Albums, Local Artists, Folders, Local Recap. Files: ui/library/LocalBrowse.kt (new).
++- Local Albums: MediaStore album table, tap an album to list its songs.
++- Local Artists: grouped from device songs.
++- Folders: browse by folder. The switch hides or shows a folder by writing the existing hidden_folders setting (stored with a trailing "/").
++  Hiding a parent folder also hides its sub-folders, because the scanner matches by path prefix.
++- Local Recap: 7 days / 30 days / all time from the on-device listening history. Shows total time, top songs and top artists.
++
++## Lyrics: sidecar .lrc files
++Put "Song Name.lrc" next to "Song Name.mp3" and it is used before embedded tags (EmbeddedLyricsProvider). Synced if it has [mm:ss.xx] timestamps.
++Lyrics already cached for a song are not re-read; clear the lyrics cache to pick up a new .lrc file.
++
++## Backup: listening history
++Settings > Backup & Restore now includes listening history (export and restore). Rows keep their IDs, so restoring the same backup twice does not duplicate them.
++
++## Not yet done
++Crossfade: the Settings toggle and duration are stored, but the playback service does not read them yet.
 diff -ruN a/app/build.gradle b/app/build.gradle
---- a/app/build.gradle	2026-12-11 16:32:30.069552179 +0000
-+++ b/app/build.gradle	2026-12-11 16:32:30.148119459 +0000
+--- a/app/build.gradle	2026-12-11 16:53:17.266208247 +0000
++++ b/app/build.gradle	2026-12-11 16:53:20.782611828 +0000
 @@ -37,6 +37,8 @@
          targetSdk 37
          versionCode 8
@@ -107,8 +125,8 @@ diff -ruN a/app/build.gradle b/app/build.gradle
      implementation libs.androidx.compose.foundation
  
 diff -ruN a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
---- a/app/src/main/AndroidManifest.xml	2026-12-11 16:32:30.094659503 +0000
-+++ b/app/src/main/AndroidManifest.xml	2026-12-11 16:32:30.141826074 +0000
+--- a/app/src/main/AndroidManifest.xml	2026-12-11 16:53:18.427323583 +0000
++++ b/app/src/main/AndroidManifest.xml	2026-12-11 16:53:20.765267158 +0000
 @@ -6,8 +6,6 @@
          android:name="android.permission.READ_EXTERNAL_STORAGE"
          android:maxSdkVersion="32" />
@@ -119,8 +137,8 @@ diff -ruN a/app/src/main/AndroidManifest.xml b/app/src/main/AndroidManifest.xml
      <uses-permission android:name="android.permission.RECORD_AUDIO" />
      <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt b/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt
---- a/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-11 16:32:30.094745050 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-11 16:32:30.141907261 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-11 16:53:18.427551385 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-11 16:53:20.765448742 +0000
 @@ -229,7 +229,8 @@
                          }
  
@@ -209,8 +227,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt b/app/src
              Log.d(TAG, "Update check skipped (checked recently)")
              return
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt b/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt
---- a/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt	2026-12-11 16:32:30.094761917 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt	2026-12-11 16:32:30.141923942 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt	2026-12-11 16:53:18.427612298 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt	2026-12-11 16:53:20.765466912 +0000
 @@ -57,6 +57,7 @@
      override fun onCreate() {
          super.onCreate()
@@ -237,9 +255,22 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt
              try {
                  // 1. Warm up OkHttp TCP+TLS connection to YouTube CDN
                  InnerTubeClient.httpClient.newCall(
+diff -ruN a/app/src/main/java/com/codetrio/spatialflow/data/db/PlaylistDao.kt b/app/src/main/java/com/codetrio/spatialflow/data/db/PlaylistDao.kt
+--- a/app/src/main/java/com/codetrio/spatialflow/data/db/PlaylistDao.kt	2026-12-11 16:53:18.427884061 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/data/db/PlaylistDao.kt	2026-12-11 16:53:20.765521643 +0000
+@@ -42,6 +42,9 @@
+     @Insert(onConflict = OnConflictStrategy.REPLACE)
+     suspend fun insertHistoryEvent(event: HistoryEventEntity): Long
+ 
++    @Query("SELECT * FROM history_events WHERE timestamp >= :since ORDER BY timestamp DESC")
++    suspend fun getHistorySince(since: Long): List<HistoryEventEntity>
++
+     @Query("SELECT * FROM history_events ORDER BY timestamp DESC")
+     fun getAllHistoryEventsFlow(): Flow<List<HistoryEventEntity>>
+ 
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/data/innertube/YouTubeTelemetryManager.kt b/app/src/main/java/com/codetrio/spatialflow/data/innertube/YouTubeTelemetryManager.kt
---- a/app/src/main/java/com/codetrio/spatialflow/data/innertube/YouTubeTelemetryManager.kt	2026-12-11 16:32:30.094952715 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/data/innertube/YouTubeTelemetryManager.kt	2026-12-11 16:32:30.142321279 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/data/innertube/YouTubeTelemetryManager.kt	2026-12-11 16:53:18.428978403 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/data/innertube/YouTubeTelemetryManager.kt	2026-12-11 16:53:20.765653533 +0000
 @@ -29,6 +29,7 @@
      @Volatile private var sessionStartTimeMs: Long = 0
      
@@ -249,8 +280,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/data/innertube/YouTubeTel
          stopTelemetry()
          
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/data/lyrics/engine/LyricsFetchManager.kt b/app/src/main/java/com/codetrio/spatialflow/data/lyrics/engine/LyricsFetchManager.kt
---- a/app/src/main/java/com/codetrio/spatialflow/data/lyrics/engine/LyricsFetchManager.kt	2026-12-11 16:32:30.095164874 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/data/lyrics/engine/LyricsFetchManager.kt	2026-12-11 16:32:30.142582813 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/data/lyrics/engine/LyricsFetchManager.kt	2026-12-11 16:53:18.430121822 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/data/lyrics/engine/LyricsFetchManager.kt	2026-12-11 16:53:20.766361223 +0000
 @@ -370,6 +370,8 @@
          // LOCAL PROVIDERS (no network, highest priority)
          // ═══════════════════════════════════════════
@@ -260,9 +291,51 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/data/lyrics/engine/Lyrics
  
          // ═══════════════════════════════════════════
          // YOUTUBE MUSIC PROVIDER (official source, highest network priority)
+diff -ruN a/app/src/main/java/com/codetrio/spatialflow/data/lyrics/providers/EmbeddedLyricsProvider.kt b/app/src/main/java/com/codetrio/spatialflow/data/lyrics/providers/EmbeddedLyricsProvider.kt
+--- a/app/src/main/java/com/codetrio/spatialflow/data/lyrics/providers/EmbeddedLyricsProvider.kt	2026-12-11 16:53:18.430360823 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/data/lyrics/providers/EmbeddedLyricsProvider.kt	2026-12-11 16:53:20.766415272 +0000
+@@ -19,9 +19,38 @@
+ 
+     override fun getPriority(): Int = 0 // Absolute highest priority — local file, no network needed
+ 
++    private fun readSidecarLrc(track: TrackMetadata): LyricsResult? {
++        val audio = java.io.File(track.filePath)
++        val lrc = java.io.File(audio.parentFile, audio.nameWithoutExtension + ".lrc")
++        if (!lrc.isFile) return null
++        val text = try {
++            lrc.readText(Charsets.UTF_8).trim()
++        } catch (e: Exception) {
++            Log.w(TAG, "Could not read sidecar lyrics: ${lrc.path} — ${e.message}")
++            return null
++        }
++        if (text.isEmpty()) return null
++
++        val result = LyricsResult(
++            providerName = getName(),
++            matchedTitle = track.cleanedTitle,
++            matchedArtist = track.cleanedArtist,
++            matchedDuration = track.durationMs / 1000f
++        )
++        if (text.matches("(?s).*\\[\\d{2}:\\d{2}\\.\\d{2,3}].*".toRegex())) {
++            result.setSyncedLyrics(text)
++        }
++        result.plainLyrics = text.replace("\\[\\d{2}:\\d{2}\\.\\d{2,3}]".toRegex(), "").trim()
++        Log.d(TAG, "Found sidecar .lrc for: ${track.cleanedTitle}")
++        return result
++    }
++
+     override fun search(track: TrackMetadata): LyricsResult? {
+         if (track.filePath.isEmpty()) return null
+ 
++        // MOD: a same-named .lrc file next to the audio file takes priority over tags
++        readSidecarLrc(track)?.let { return it }
++
+         val retriever = MediaMetadataRetriever()
+         try {
+             retriever.setDataSource(track.filePath)
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/model/SongItem.kt b/app/src/main/java/com/codetrio/spatialflow/model/SongItem.kt
---- a/app/src/main/java/com/codetrio/spatialflow/model/SongItem.kt	2026-12-11 16:32:30.095345598 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/model/SongItem.kt	2026-12-11 16:32:30.142774499 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/model/SongItem.kt	2026-12-11 16:53:18.431185248 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/model/SongItem.kt	2026-12-11 16:53:20.766560794 +0000
 @@ -55,7 +55,15 @@
      constructor(id: Long, title: String?, artist: String?, albumId: Long, path: String?, dateAdded: Long) : 
          this(id, title, artist, albumId, path, 0, dateAdded)
@@ -281,8 +354,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/model/SongItem.kt b/app/s
          if (albumId > 0) {
              return "content://media/external/audio/albumart/$albumId".toUri()
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt b/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt
---- a/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt	2026-12-11 16:32:30.095439065 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt	2026-12-11 16:32:30.143040762 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt	2026-12-11 16:53:18.431581002 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt	2026-12-11 16:53:20.766604984 +0000
 @@ -153,6 +153,8 @@
      private var reverbEffect: EnvironmentalReverb? = null
      private var lastEffectsSessionId = -1
@@ -340,7 +413,7 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackServ
                  com.codetrio.spatialflow.ui.SettingsViewModel.KEY_TARGET_LUFS == key) {
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/service/GraphicEqProcessor.kt b/app/src/main/java/com/codetrio/spatialflow/service/GraphicEqProcessor.kt
 --- a/app/src/main/java/com/codetrio/spatialflow/service/GraphicEqProcessor.kt	1970-01-01 00:00:00.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/service/GraphicEqProcessor.kt	2026-12-11 16:32:30.143078213 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/service/GraphicEqProcessor.kt	2026-12-11 16:53:20.767077022 +0000
 @@ -0,0 +1,166 @@
 +package com.codetrio.spatialflow.service
 +
@@ -509,8 +582,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/service/GraphicEqProcesso
 +    }
 +}
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt b/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt
---- a/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt	2026-12-11 16:32:30.095492848 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt	2026-12-11 16:32:30.143799094 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt	2026-12-11 16:53:18.431710554 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt	2026-12-11 16:53:20.767830370 +0000
 @@ -282,7 +282,7 @@
      Column(
          modifier = Modifier
@@ -532,7 +605,7 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt b/app
              }
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/GraphicEqSection.kt b/app/src/main/java/com/codetrio/spatialflow/ui/GraphicEqSection.kt
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/GraphicEqSection.kt	1970-01-01 00:00:00.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/GraphicEqSection.kt	2026-12-11 16:32:30.143113896 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/GraphicEqSection.kt	2026-12-11 16:53:20.767120576 +0000
 @@ -0,0 +1,161 @@
 +package com.codetrio.spatialflow.ui
 +
@@ -696,8 +769,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/GraphicEqSection.kt b/
 +    }
 +}
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt b/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt
---- a/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt	2026-12-11 16:32:30.095529111 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt	2026-12-11 16:32:30.143814260 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt	2026-12-11 16:53:18.431890141 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt	2026-12-11 16:53:20.767848825 +0000
 @@ -1105,7 +1105,7 @@
                      // Integrated shared artwork layer. In lyrics mode the same ArtworkPager
                      // moves into the app bar as a compact thumbnail instead of being hidden.
@@ -708,9 +781,43 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompo
  
                      Box(
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt
---- a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt	2026-12-11 16:32:30.095574290 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt	2026-12-11 16:32:30.143140764 +0000
-@@ -1013,7 +1013,7 @@
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt	2026-12-11 16:53:18.432470570 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt	2026-12-11 16:53:20.767155705 +0000
+@@ -472,6 +472,9 @@
+                     playlistSongsList.addAll(songs)
+                 }
+ 
++                // MOD: listening history is part of the backup too
++                val historyList = playlistDao.getAllHistoryEventsFlow().first()
++
+                 val backupObject = com.google.gson.JsonObject().apply {
+                     addProperty("version", 1)
+ 
+@@ -494,6 +497,7 @@
+                     val gson = com.google.gson.Gson()
+                     add("playlists", gson.toJsonTree(playlists))
+                     add("playlist_songs", gson.toJsonTree(playlistSongsList))
++                    add("history", gson.toJsonTree(historyList))
+                 }
+ 
+                 context.contentResolver.openOutputStream(uri)?.use { outputStream ->
+@@ -601,6 +605,15 @@
+                     }
+                 }
+ 
++                // MOD: restore listening history (rows keep their IDs, so re-importing does not duplicate)
++                if (backupObject.has("history")) {
++                    val typeTokenHistory = object :
++                        com.google.gson.reflect.TypeToken<List<com.codetrio.spatialflow.data.db.HistoryEventEntity>>() {}.type
++                    val historyList: List<com.codetrio.spatialflow.data.db.HistoryEventEntity> =
++                        gson.fromJson(backupObject.get("history"), typeTokenHistory)
++                    historyList.forEach { playlistDao.insertHistoryEvent(it) }
++                }
++
+                 withContext(Dispatchers.Main) {
+                     onResult(true, "Backup imported successfully")
+                 }
+@@ -1013,7 +1026,7 @@
              }
          },
          colors = TopAppBarDefaults.topAppBarColors(
@@ -719,7 +826,7 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt b/
              titleContentColor = MaterialTheme.colorScheme.onSurface,
              navigationIconContentColor = MaterialTheme.colorScheme.onSurface
          )
-@@ -1059,7 +1059,7 @@
+@@ -1059,7 +1072,7 @@
      Column(
          modifier = Modifier
              .fillMaxSize()
@@ -728,7 +835,7 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt b/
              .statusBarsPadding()
              .then(if (isLandscape) Modifier.padding(start = 88.dp) else Modifier)
              .nestedScroll(nestedScrollConnection)
-@@ -1698,6 +1698,18 @@
+@@ -1698,6 +1711,18 @@
                  add { HideNavLabelsRow(hideNavLabels, onHideNavLabelsChange) }
                  add { DynamicNavStyleRow(dynamicNavStyle, onDynamicNavStyleChange) }
              })
@@ -747,7 +854,7 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt b/
          }
      }
  }
-@@ -2108,7 +2120,7 @@
+@@ -2108,7 +2133,7 @@
                  },
                  scrollBehavior = scrollBehavior,
                  colors = TopAppBarDefaults.largeTopAppBarColors(
@@ -757,8 +864,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt b/
                      titleContentColor = MaterialTheme.colorScheme.primary
                  )
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/TagEditorFragment.kt b/app/src/main/java/com/codetrio/spatialflow/ui/TagEditorFragment.kt
---- a/app/src/main/java/com/codetrio/spatialflow/ui/TagEditorFragment.kt	2026-12-11 16:32:30.095641008 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/TagEditorFragment.kt	2026-12-11 16:32:30.143205622 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/TagEditorFragment.kt	2026-12-11 16:53:18.432720177 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/TagEditorFragment.kt	2026-12-11 16:53:20.767221005 +0000
 @@ -169,7 +169,7 @@
              )
          },
@@ -778,8 +885,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/TagEditorFragment.kt b
                      try {
                          val future = Glide.with(context)
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/explore/AccountScreen.kt b/app/src/main/java/com/codetrio/spatialflow/ui/explore/AccountScreen.kt
---- a/app/src/main/java/com/codetrio/spatialflow/ui/explore/AccountScreen.kt	2026-12-11 16:32:30.095686538 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/AccountScreen.kt	2026-12-11 16:32:30.143281949 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/explore/AccountScreen.kt	2026-12-11 16:53:18.432929000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/AccountScreen.kt	2026-12-11 16:53:20.767335279 +0000
 @@ -97,7 +97,11 @@
                          Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                      }
@@ -794,8 +901,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/explore/AccountScreen.
          }
      ) { padding ->
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreComponents.kt b/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreComponents.kt
---- a/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreComponents.kt	2026-12-11 16:32:30.095702387 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreComponents.kt	2026-12-11 16:32:30.143299307 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreComponents.kt	2026-12-11 16:53:18.433041269 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreComponents.kt	2026-12-11 16:53:20.767349817 +0000
 @@ -1126,7 +1126,7 @@
  ) {
      Row(
@@ -806,8 +913,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreCompone
                  awaitPointerEventScope {
                      while (true) {
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreScreen.kt b/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreScreen.kt
---- a/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreScreen.kt	2026-12-11 16:32:30.095749087 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreScreen.kt	2026-12-11 16:32:30.143323908 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreScreen.kt	2026-12-11 16:53:18.433411764 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreScreen.kt	2026-12-11 16:53:20.767375662 +0000
 @@ -406,7 +406,7 @@
          label = "GradientFadeIn"
      )
@@ -818,8 +925,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreScreen.
              modifier = Modifier
                  .fillMaxWidth()
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/library/HistoryScreen.kt b/app/src/main/java/com/codetrio/spatialflow/ui/library/HistoryScreen.kt
---- a/app/src/main/java/com/codetrio/spatialflow/ui/library/HistoryScreen.kt	2026-12-11 16:32:30.095804484 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/library/HistoryScreen.kt	2026-12-11 16:32:30.143434532 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/library/HistoryScreen.kt	2026-12-11 16:53:18.434183237 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/library/HistoryScreen.kt	2026-12-11 16:53:20.767458162 +0000
 @@ -65,7 +65,7 @@
                      }
                  },
@@ -830,8 +937,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/library/HistoryScreen.
                  windowInsets = WindowInsets(0, 0, 0, 0)
              )
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.kt b/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.kt
---- a/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.kt	2026-12-11 16:32:30.095816605 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.kt	2026-12-11 16:32:30.143448517 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.kt	2026-12-11 16:53:18.434535607 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.kt	2026-12-11 16:53:20.767469104 +0000
 @@ -173,7 +173,7 @@
      val isPlayerExpanded by viewModel.isPlayerExpanded.collectAsStateWithLifecycle()
      val scope = rememberCoroutineScope()
@@ -850,27 +957,533 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.
      ) { paddingValues ->
          Box(
              modifier = Modifier
-@@ -344,6 +344,8 @@
+@@ -306,6 +306,7 @@
+                             verticalAlignment = Alignment.CenterVertically,
+                             horizontalArrangement = Arrangement.spacedBy(8.dp)
+                         ) {
++                            if (!com.codetrio.spatialflow.util.OfflineMode.ENABLED) {
+                             IconButton(onClick = { showHistoryScreen = true }) {
+                                 Icon(
+                                     painter = painterResource(id = R.drawable.ic_history),
+@@ -339,12 +340,20 @@
+                                     )
+                                 }
+                             }
++                            }
+                         }
+                     }
                  }
  
                  // Horizontal scroll chips row
-+            // MOD: offline build shows device songs only (no online tabs)
-+            if (!com.codetrio.spatialflow.util.OfflineMode.ENABLED) {
-             val tabs = listOf(
+-            val tabs = listOf(
++            // MOD: offline build shows local tabs; online build shows the original tabs
++            val tabs = if (com.codetrio.spatialflow.util.OfflineMode.ENABLED) listOf(
++                "Device Files",
++                "Local Albums",
++                "Local Artists",
++                "Folders",
++                "Local Recap"
++            ) else listOf(
                  "Playlists",
                  "Recap",
-@@ -382,6 +384,8 @@
-                 }
-             }
+                 "Podcasts",
+@@ -367,7 +376,7 @@
+                     FilterChip(
+                         selected = isSelected,
+                         onClick = {
+-                            activeTab = if (isSelected) "" else tabName
++                            activeTab = if (isSelected && !com.codetrio.spatialflow.util.OfflineMode.ENABLED) "" else tabName
+                         },
+                         label = { Text(tabName, fontWeight = FontWeight.SemiBold) },
+                         shape = RoundedCornerShape(8.dp),
+@@ -388,6 +397,10 @@
+                     .nestedScroll(nestedScrollConnection)
+             ) {
+                 when (activeTab) {
++                    "Local Albums" -> LocalAlbumsTab(localSongs, viewModel)
++                    "Local Artists" -> LocalArtistsTab(localSongs, viewModel)
++                    "Folders" -> LocalFoldersTab(localSongs, viewModel)
++                    "Local Recap" -> LocalRecapTab()
+                     "Playlists" -> PlaylistsTabContent(nestedScrollConnection, viewModel)
+                     "Podcasts" -> PodcastsTabContent(nestedScrollConnection)
+                     "Songs" -> SongsTabContent(nestedScrollConnection, viewModel)
+@@ -2598,7 +2611,7 @@
  
-+            }
+ // Background scanner helper
+ @RequiresApi(Build.VERSION_CODES.Q)
+-private suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedViewModel) {
++internal suspend fun scanLocalFiles(context: Context, viewModel: PlayerSharedViewModel) {
+     withContext(Dispatchers.IO) {
+         val songs = ArrayList<SongItem>()
+         try {
+diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/library/LocalBrowse.kt b/app/src/main/java/com/codetrio/spatialflow/ui/library/LocalBrowse.kt
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/library/LocalBrowse.kt	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/library/LocalBrowse.kt	2026-12-11 16:53:20.767517998 +0000
+@@ -0,0 +1,461 @@
++package com.codetrio.spatialflow.ui.library
 +
-             Box(
-                 modifier = Modifier
-                     .fillMaxSize()
++import android.content.Context
++import android.provider.MediaStore
++import androidx.compose.foundation.clickable
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.PaddingValues
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.fillMaxSize
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.size
++import androidx.compose.foundation.layout.width
++import androidx.compose.foundation.lazy.LazyColumn
++import androidx.compose.foundation.lazy.items
++import androidx.compose.foundation.lazy.itemsIndexed
++import androidx.compose.foundation.shape.RoundedCornerShape
++import androidx.compose.material.icons.Icons
++import androidx.compose.material.icons.filled.ArrowBack
++import androidx.compose.material.icons.filled.Folder
++import androidx.compose.material.icons.filled.MusicNote
++import androidx.compose.material.icons.filled.Person
++import androidx.compose.material3.FilterChip
++import androidx.compose.material3.Icon
++import androidx.compose.material3.IconButton
++import androidx.compose.material3.ListItem
++import androidx.compose.material3.ListItemDefaults
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.Switch
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.LaunchedEffect
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableIntStateOf
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.remember
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.draw.clip
++import androidx.compose.ui.layout.ContentScale
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.text.font.FontWeight
++import androidx.compose.ui.text.style.TextOverflow
++import androidx.compose.ui.unit.dp
++import coil.compose.AsyncImage
++import com.codetrio.spatialflow.data.db.HistoryEventEntity
++import com.codetrio.spatialflow.data.db.MusicDatabase
++import com.codetrio.spatialflow.model.SongItem
++import com.codetrio.spatialflow.viewmodel.PlayerSharedViewModel
++import kotlinx.coroutines.Dispatchers
++import kotlinx.coroutines.launch
++import kotlinx.coroutines.withContext
++import java.io.File
++
++// MOD: device-only library tabs (albums, artists, folders, local recap).
++
++private const val SETTINGS_PREFS = "AppSettings"
++private const val KEY_HIDDEN = "hidden_folders"
++
++// ── Shared helpers ─────────────────────────────────────────────────────────
++
++@Composable
++private fun EmptyState(text: String) {
++    Box(modifier = Modifier.fillMaxSize().padding(16.dp), contentAlignment = Alignment.Center) {
++        Text(text, color = MaterialTheme.colorScheme.onSurfaceVariant)
++    }
++}
++
++@Composable
++private fun BackRow(title: String, onBack: () -> Unit) {
++    Row(
++        modifier = Modifier.fillMaxWidth().padding(horizontal = 8.dp),
++        verticalAlignment = Alignment.CenterVertically
++    ) {
++        IconButton(onClick = onBack) {
++            Icon(Icons.Default.ArrowBack, contentDescription = "Back")
++        }
++        Text(
++            title,
++            style = MaterialTheme.typography.titleMedium,
++            fontWeight = FontWeight.Bold,
++            maxLines = 1,
++            overflow = TextOverflow.Ellipsis
++        )
++    }
++}
++
++/** Plays songs as a queue made from this list, starting at the tapped song. */
++@Composable
++private fun LocalSongList(
++    songs: List<SongItem>,
++    viewModel: PlayerSharedViewModel,
++    emptyText: String
++) {
++    if (songs.isEmpty()) {
++        EmptyState(emptyText)
++        return
++    }
++    LazyColumn(
++        modifier = Modifier.fillMaxSize(),
++        contentPadding = PaddingValues(bottom = 160.dp),
++        verticalArrangement = Arrangement.spacedBy(8.dp)
++    ) {
++        items(songs, key = { it.id }) { song ->
++            ListItem(
++                headlineContent = {
++                    Text(song.title, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
++                },
++                supportingContent = {
++                    Text(song.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
++                },
++                leadingContent = { Icon(Icons.Default.MusicNote, contentDescription = null) },
++                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
++                modifier = Modifier
++                    .clip(RoundedCornerShape(12.dp))
++                    .clickable {
++                        viewModel.setSongList(songs)
++                        viewModel.playSong(song)
++                    }
++            )
++        }
++    }
++}
++
++// ── 1. Albums ──────────────────────────────────────────────────────────────
++
++private data class LocalAlbum(val id: Long, val name: String, val artist: String, val count: Int)
++
++private fun queryLocalAlbums(context: Context): List<LocalAlbum> {
++    val out = ArrayList<LocalAlbum>()
++    context.contentResolver.query(
++        MediaStore.Audio.Albums.EXTERNAL_CONTENT_URI,
++        arrayOf(
++            MediaStore.Audio.Albums._ID,
++            MediaStore.Audio.Albums.ALBUM,
++            MediaStore.Audio.Albums.ARTIST,
++            MediaStore.Audio.Albums.NUMBER_OF_SONGS
++        ),
++        null, null,
++        "${MediaStore.Audio.Albums.ALBUM} COLLATE NOCASE ASC"
++    )?.use { c ->
++        while (c.moveToNext()) {
++            out.add(
++                LocalAlbum(
++                    id = c.getLong(0),
++                    name = c.getString(1) ?: "Unknown album",
++                    artist = c.getString(2) ?: "Unknown artist",
++                    count = c.getInt(3)
++                )
++            )
++        }
++    }
++    return out
++}
++
++@Composable
++fun LocalAlbumsTab(songs: List<SongItem>, viewModel: PlayerSharedViewModel) {
++    val context = LocalContext.current
++    var albums by remember { mutableStateOf<List<LocalAlbum>>(emptyList()) }
++    var openAlbum by remember { mutableStateOf<LocalAlbum?>(null) }
++
++    // Reload whenever the device song list changes (rescan, hidden folders, etc.)
++    LaunchedEffect(songs) {
++        albums = withContext(Dispatchers.IO) { queryLocalAlbums(context) }
++    }
++
++    val album = openAlbum
++    if (album != null) {
++        val albumSongs = remember(songs, album.id) { songs.filter { it.albumId == album.id } }
++        Column(modifier = Modifier.fillMaxSize()) {
++            BackRow(album.name) { openAlbum = null }
++            LocalSongList(albumSongs, viewModel, "No songs in this album")
++        }
++        return
++    }
++
++    if (albums.isEmpty()) {
++        EmptyState("No albums found on this device")
++        return
++    }
++
++    LazyColumn(
++        modifier = Modifier.fillMaxSize(),
++        contentPadding = PaddingValues(bottom = 160.dp),
++        verticalArrangement = Arrangement.spacedBy(8.dp)
++    ) {
++        items(albums, key = { it.id }) { a ->
++            ListItem(
++                headlineContent = { Text(a.name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
++                supportingContent = {
++                    Text("${a.artist} • ${a.count} songs", color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
++                },
++                leadingContent = {
++                    AsyncImage(
++                        model = "content://media/external/audio/albumart/${a.id}",
++                        contentDescription = null,
++                        modifier = Modifier.size(48.dp).clip(RoundedCornerShape(8.dp)),
++                        contentScale = ContentScale.Crop
++                    )
++                },
++                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
++                modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { openAlbum = a }
++            )
++        }
++    }
++}
++
++// ── 2. Artists (grouped from device songs) ─────────────────────────────────
++
++@Composable
++fun LocalArtistsTab(songs: List<SongItem>, viewModel: PlayerSharedViewModel) {
++    var openArtist by remember { mutableStateOf<String?>(null) }
++
++    val artists = remember(songs) {
++        songs.groupBy { it.artist }
++            .map { (name, list) -> Pair(name, list.size) }
++            .sortedBy { it.first.lowercase() }
++    }
++
++    val artist = openArtist
++    if (artist != null) {
++        val artistSongs = remember(songs, artist) { songs.filter { it.artist == artist } }
++        Column(modifier = Modifier.fillMaxSize()) {
++            BackRow(artist) { openArtist = null }
++            LocalSongList(artistSongs, viewModel, "No songs by this artist")
++        }
++        return
++    }
++
++    if (artists.isEmpty()) {
++        EmptyState("No artists found on this device")
++        return
++    }
++
++    LazyColumn(
++        modifier = Modifier.fillMaxSize(),
++        contentPadding = PaddingValues(bottom = 160.dp),
++        verticalArrangement = Arrangement.spacedBy(8.dp)
++    ) {
++        items(artists, key = { it.first }) { (name, count) ->
++            ListItem(
++                headlineContent = { Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
++                supportingContent = {
++                    Text("$count songs", color = MaterialTheme.colorScheme.onSurfaceVariant)
++                },
++                leadingContent = { Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(40.dp)) },
++                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
++                modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { openArtist = name }
++            )
++        }
++    }
++}
++
++// ── 3. Folders (browse + hide/show) ────────────────────────────────────────
++
++/** A folder is stored with a trailing "/" so hiding "Music" never hides "Music 2". */
++private data class LocalFolder(val path: String, val count: Int)
++
++private fun queryAllFolders(context: Context): List<LocalFolder> {
++    val counts = HashMap<String, Int>()
++    context.contentResolver.query(
++        MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
++        arrayOf(MediaStore.Audio.Media.DATA),
++        "${MediaStore.Audio.Media.IS_MUSIC} != 0",
++        null, null
++    )?.use { c ->
++        while (c.moveToNext()) {
++            val p = c.getString(0) ?: continue
++            val dir = File(p).parent ?: continue
++            val key = "$dir/"
++            counts[key] = (counts[key] ?: 0) + 1
++        }
++    }
++    return counts.map { LocalFolder(it.key, it.value) }.sortedBy { it.path.lowercase() }
++}
++
++private fun readHiddenFolders(context: Context): MutableSet<String> =
++    context.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
++        .getString(KEY_HIDDEN, "").orEmpty()
++        .split("||")
++        .filter { it.isNotEmpty() }
++        .toMutableSet()
++
++private fun writeHiddenFolders(context: Context, hidden: Set<String>) {
++    context.getSharedPreferences(SETTINGS_PREFS, Context.MODE_PRIVATE)
++        .edit()
++        .putString(KEY_HIDDEN, hidden.joinToString("||"))
++        .apply()
++}
++
++@Composable
++fun LocalFoldersTab(songs: List<SongItem>, viewModel: PlayerSharedViewModel) {
++    val context = LocalContext.current
++    val scope = rememberCoroutineScope()
++    var folders by remember { mutableStateOf<List<LocalFolder>>(emptyList()) }
++    var hidden by remember { mutableStateOf<Set<String>>(readHiddenFolders(context)) }
++    var openFolder by remember { mutableStateOf<LocalFolder?>(null) }
++
++    LaunchedEffect(songs) {
++        folders = withContext(Dispatchers.IO) { queryAllFolders(context) }
++    }
++
++    val folder = openFolder
++    if (folder != null) {
++        val folderSongs = remember(songs, folder.path) {
++            songs.filter { s -> s.path?.let { File(it).parent + "/" } == folder.path }
++        }
++        Column(modifier = Modifier.fillMaxSize()) {
++            BackRow(File(folder.path).name.ifEmpty { folder.path }) { openFolder = null }
++            LocalSongList(folderSongs, viewModel, "No songs in this folder")
++        }
++        return
++    }
++
++    if (folders.isEmpty()) {
++        EmptyState("No music folders found on this device")
++        return
++    }
++
++    LazyColumn(
++        modifier = Modifier.fillMaxSize(),
++        contentPadding = PaddingValues(bottom = 160.dp),
++        verticalArrangement = Arrangement.spacedBy(8.dp)
++    ) {
++        items(folders, key = { it.path }) { f ->
++            val isHidden = f.path in hidden
++            ListItem(
++                headlineContent = {
++                    Text(
++                        File(f.path).name.ifEmpty { f.path },
++                        fontWeight = FontWeight.SemiBold,
++                        maxLines = 1,
++                        overflow = TextOverflow.Ellipsis
++                    )
++                },
++                supportingContent = {
++                    val label = if (isHidden) "Hidden • ${f.count} songs" else "${f.count} songs"
++                    Text(
++                        "$label\n${f.path}",
++                        color = MaterialTheme.colorScheme.onSurfaceVariant,
++                        maxLines = 2,
++                        overflow = TextOverflow.Ellipsis
++                    )
++                },
++                leadingContent = { Icon(Icons.Default.Folder, contentDescription = null) },
++                trailingContent = {
++                    Switch(
++                        checked = !isHidden,
++                        onCheckedChange = { show ->
++                            hidden = if (show) hidden - f.path else hidden + f.path
++                            writeHiddenFolders(context, hidden)
++                            // Rescan so the song list reflects the new visibility
++                            scope.launch { scanLocalFiles(context, viewModel) }
++                        }
++                    )
++                },
++                colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
++                modifier = Modifier
++                    .clip(RoundedCornerShape(12.dp))
++                    .clickable(enabled = !isHidden) { openFolder = f }
++            )
++        }
++    }
++}
++
++// ── 4. Local recap (from on-device listening history) ──────────────────────
++
++private const val DAY_MS = 86_400_000L
++
++private fun formatListening(ms: Long): String {
++    val totalMinutes = ms / 60_000
++    val hours = totalMinutes / 60
++    return if (hours > 0) "${hours}h ${totalMinutes % 60}m" else "${totalMinutes}m"
++}
++
++@Composable
++fun LocalRecapTab() {
++    val context = LocalContext.current
++    var rangeDays by remember { mutableIntStateOf(7) } // 0 = all time
++    var events by remember { mutableStateOf<List<HistoryEventEntity>>(emptyList()) }
++
++    LaunchedEffect(rangeDays) {
++        events = withContext(Dispatchers.IO) {
++            val since = if (rangeDays == 0) 0L else System.currentTimeMillis() - rangeDays * DAY_MS
++            MusicDatabase.getDatabase(context).playlistDao().getHistorySince(since)
++        }
++    }
++
++    val totalMs = remember(events) { events.sumOf { it.duration } }
++    val topSongs = remember(events) {
++        events.groupBy { it.songId }
++            .map { (_, list) -> Triple(list.first().title, list.first().artist, list.sumOf { it.duration }) }
++            .sortedByDescending { it.third }
++            .take(10)
++    }
++    val topArtists = remember(events) {
++        events.groupBy { it.artist }
++            .map { (name, list) -> Pair(name, list.sumOf { it.duration }) }
++            .sortedByDescending { it.second }
++            .take(10)
++    }
++
++    Column(
++        modifier = Modifier.fillMaxSize().padding(horizontal = 16.dp),
++        verticalArrangement = Arrangement.spacedBy(8.dp)
++    ) {
++        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++            listOf(7 to "7 days", 30 to "30 days", 0 to "All time").forEach { (days, label) ->
++                FilterChip(
++                    selected = rangeDays == days,
++                    onClick = { rangeDays = days },
++                    label = { Text(label) }
++                )
++            }
++        }
++
++        if (events.isEmpty()) {
++            EmptyState("No listening history for this period yet")
++            return@Column
++        }
++
++        Text(
++            "${formatListening(totalMs)} listened • ${events.size} plays",
++            style = MaterialTheme.typography.titleMedium,
++            fontWeight = FontWeight.Bold
++        )
++
++        LazyColumn(verticalArrangement = Arrangement.spacedBy(6.dp), contentPadding = PaddingValues(bottom = 160.dp)) {
++            item {
++                Text("Top songs", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
++            }
++            itemsIndexed(topSongs) { i, (title, artist, ms) ->
++                ListItem(
++                    headlineContent = { Text("${i + 1}. $title", maxLines = 1, overflow = TextOverflow.Ellipsis) },
++                    supportingContent = { Text(artist, maxLines = 1, overflow = TextOverflow.Ellipsis) },
++                    trailingContent = { Text(formatListening(ms)) },
++                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
++                    modifier = Modifier.clip(RoundedCornerShape(12.dp))
++                )
++            }
++            item {
++                Spacer(Modifier.height(8.dp))
++                Text("Top artists", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
++            }
++            itemsIndexed(topArtists) { i, (name, ms) ->
++                ListItem(
++                    headlineContent = { Text("${i + 1}. $name", maxLines = 1, overflow = TextOverflow.Ellipsis) },
++                    trailingContent = { Text(formatListening(ms)) },
++                    colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
++                    modifier = Modifier.clip(RoundedCornerShape(12.dp))
++                )
++            }
++        }
++    }
++}
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt b/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt
---- a/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt	2026-12-11 16:32:30.095899817 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt	2026-12-11 16:32:30.143537863 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt	2026-12-11 16:53:18.435617299 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt	2026-12-11 16:53:20.767584910 +0000
 @@ -24,6 +24,7 @@
  import androidx.compose.ui.unit.dp
  import androidx.core.net.toUri
@@ -913,8 +1526,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt
              } else if (!videoId.isNullOrEmpty()) {
                  "https://img.youtube.com/vi/$videoId/hqdefault.jpg"
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt b/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt
---- a/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt	2026-12-11 16:32:30.095912386 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt	2026-12-11 16:32:30.143550448 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt	2026-12-11 16:53:18.435743992 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt	2026-12-11 16:53:20.767600442 +0000
 @@ -318,16 +318,24 @@
          }
      }
@@ -1019,7 +1632,7 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt b
                          }
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt b/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt	1970-01-01 00:00:00.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt	2026-12-11 16:32:30.143679694 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt	2026-12-11 16:53:20.767720170 +0000
 @@ -0,0 +1,140 @@
 +package com.codetrio.spatialflow.ui.theme
 +
@@ -1163,7 +1776,7 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.
 +}
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomBackground.kt b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomBackground.kt
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomBackground.kt	1970-01-01 00:00:00.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomBackground.kt	2026-12-11 16:32:30.143708634 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomBackground.kt	2026-12-11 16:53:20.767747652 +0000
 @@ -0,0 +1,184 @@
 +package com.codetrio.spatialflow.ui.theme
 +
@@ -1351,7 +1964,7 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomBackground
 +}
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt	1970-01-01 00:00:00.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt	2026-12-11 16:32:30.143721841 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt	2026-12-11 16:53:20.767756152 +0000
 @@ -0,0 +1,268 @@
 +package com.codetrio.spatialflow.ui.theme
 +
@@ -1622,8 +2235,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt 
 +    )
 +}
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt b/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt
---- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt	2026-12-11 16:32:30.096045697 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt	2026-12-11 16:32:30.143732581 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt	2026-12-11 16:53:18.436453565 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt	2026-12-11 16:53:20.767765600 +0000
 @@ -243,6 +243,12 @@
          }
      }
@@ -1647,8 +2260,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt b/app/s
          motionScheme = MotionScheme.expressive(),
          content = content
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/update/UpdateManager.java b/app/src/main/java/com/codetrio/spatialflow/update/UpdateManager.java
---- a/app/src/main/java/com/codetrio/spatialflow/update/UpdateManager.java	2026-12-11 16:32:30.096156906 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/update/UpdateManager.java	2026-12-11 16:32:30.143862096 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/update/UpdateManager.java	2026-12-11 16:53:18.436987664 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/update/UpdateManager.java	2026-12-11 16:53:20.767890376 +0000
 @@ -31,6 +31,7 @@
      // CHECK FOR UPDATE
      // -----------------------------------------------------
@@ -1659,7 +2272,7 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/update/UpdateManager.java
          new Thread(() -> {
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/util/ArtOverride.kt b/app/src/main/java/com/codetrio/spatialflow/util/ArtOverride.kt
 --- a/app/src/main/java/com/codetrio/spatialflow/util/ArtOverride.kt	1970-01-01 00:00:00.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/util/ArtOverride.kt	2026-12-11 16:32:30.143900447 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/util/ArtOverride.kt	2026-12-11 16:53:20.767928819 +0000
 @@ -0,0 +1,45 @@
 +package com.codetrio.spatialflow.util
 +
@@ -1708,7 +2321,7 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/util/ArtOverride.kt b/app
 +}
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/util/OfflineMode.kt b/app/src/main/java/com/codetrio/spatialflow/util/OfflineMode.kt
 --- a/app/src/main/java/com/codetrio/spatialflow/util/OfflineMode.kt	1970-01-01 00:00:00.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/util/OfflineMode.kt	2026-12-11 16:32:30.143985853 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/util/OfflineMode.kt	2026-12-11 16:53:20.768448558 +0000
 @@ -0,0 +1,14 @@
 +package com.codetrio.spatialflow.util
 +
@@ -1725,8 +2338,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/util/OfflineMode.kt b/app
 +    const val ENABLED = true
 +}
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/viewmodel/AccountViewModel.kt b/app/src/main/java/com/codetrio/spatialflow/viewmodel/AccountViewModel.kt
---- a/app/src/main/java/com/codetrio/spatialflow/viewmodel/AccountViewModel.kt	2026-12-11 16:32:30.096297336 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/viewmodel/AccountViewModel.kt	2026-12-11 16:32:30.144002626 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/viewmodel/AccountViewModel.kt	2026-12-11 16:53:18.437708155 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/viewmodel/AccountViewModel.kt	2026-12-11 16:53:20.768481273 +0000
 @@ -49,6 +49,7 @@
      }
  
@@ -1736,8 +2349,8 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/viewmodel/AccountViewMode
          loadLibrary()
      }
 diff -ruN a/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedViewModel.kt b/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedViewModel.kt
---- a/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedViewModel.kt	2026-12-11 16:32:30.096782457 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedViewModel.kt	2026-12-11 16:32:30.144055366 +0000
+--- a/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedViewModel.kt	2026-12-11 16:53:18.437906870 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedViewModel.kt	2026-12-11 16:53:20.768545380 +0000
 @@ -949,7 +949,7 @@
      }
  
@@ -1748,7 +2361,7 @@ diff -ruN a/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedVie
          val request = ImageRequest.Builder(appContext)
              .data(artworkSource)
 diff -ruN a/gradle/gradle-daemon-jvm.properties b/gradle/gradle-daemon-jvm.properties
---- a/gradle/gradle-daemon-jvm.properties	2026-12-11 16:32:30.101442631 +0000
+--- a/gradle/gradle-daemon-jvm.properties	2026-12-11 16:53:18.452435493 +0000
 +++ b/gradle/gradle-daemon-jvm.properties	1970-01-01 00:00:00.000000000 +0000
 @@ -1,13 +0,0 @@
 -#This file is generated by updateDaemonJvm
@@ -1765,8 +2378,8 @@ diff -ruN a/gradle/gradle-daemon-jvm.properties b/gradle/gradle-daemon-jvm.prope
 -toolchainVendor=JETBRAINS
 -toolchainVersion=21
 diff -ruN a/gradle.properties b/gradle.properties
---- a/gradle.properties	2026-12-11 16:32:30.101424468 +0000
-+++ b/gradle.properties	2026-12-11 16:32:30.148136437 +0000
+--- a/gradle.properties	2026-12-11 16:53:18.452377888 +0000
++++ b/gradle.properties	2026-12-11 16:53:20.782671094 +0000
 @@ -6,11 +6,11 @@
  # http://www.gradle.org/docs/current/userguide/build_environment.html
  # Specifies the JVM arguments used for the daemon process.
@@ -1796,8 +2409,8 @@ diff -ruN a/gradle.properties b/gradle.properties
 +org.gradle.workers.max=2
 +org.gradle.vfs.watch=false
 diff -ruN a/settings.gradle b/settings.gradle
---- a/settings.gradle	2026-12-11 16:32:30.101677217 +0000
-+++ b/settings.gradle	2026-12-11 16:32:30.148171331 +0000
+--- a/settings.gradle	2026-12-11 16:53:18.453383247 +0000
++++ b/settings.gradle	2026-12-11 16:53:20.782885391 +0000
 @@ -13,10 +13,6 @@
          maven { url 'https://jitpack.io' }  // (Optional here but safe)
      }
