@@ -1,7 +1,7 @@
 
 --- a/ROG_MOD_NOTES.md	1970-01-01 00:00:00.000000000 +0000
-+++ b/ROG_MOD_NOTES.md	2026-12-11 08:25:24.820045031 +0000
-@@ -0,0 +1,27 @@
++++ b/ROG_MOD_NOTES.md	2026-12-11 10:59:30.412995163 +0000
+@@ -0,0 +1,38 @@
 +# SpatialFlow – ROG Phone 1 fork notes
 +Changes:
 +- Release builds are always signed (debug key fallback) – unsigned APKs cannot be installed.
@@ -28,7 +28,18 @@
 +## Feature: custom colours and button size
 +Settings > Appearance > Colors & buttons: accent, Library, header, nav bar, player buttons (hue/saturation/brightness/opacity), plus button size 70-150%.
 +Files: ui/theme/CustomColors.kt (new); hooks in Theme.kt, MainActivity, FullPlayer, Settings/History/Account top bars.
-+Tiles colour: Explore + Effects tiles (TilesColorScope).
++Tiles colour: Explore rows, Library, Effects, Settings (Library colour overrides inside Library).
++
++## Feature: 10-band equalizer + treble boost
++Effects screen: the old 5-band (hardware) equalizer UI is replaced by a software 10-band EQ (31 Hz-16 kHz, +-12 dB)
++and a separate Treble Boost (high shelf above ~6 kHz, 0-12 dB). Runs in the ExoPlayer audio chain (service/GraphicEqProcessor.kt),
++settings stored in prefs (eq10_*). Bass Boost still uses the device equalizer.
++
++## Feature: album art options
++Settings > Appearance > Album art: Default / Disabled (placeholder icon) / Custom image, and full-player art size (50-95%).
++Files: util/ArtOverride.kt, ui/theme/AlbumArtOptions.kt (new); hooks in SongItem.getAlbumArtUri(ignoreOverride), ArtworkPager,
++FullPlayer, PlayerBottomSheetCompose, PlayerSharedViewModel (colour extraction), TagEditor (ignores the override).
++Not covered: online browse thumbnails on Explore (playlist/album cards), which load their own URLs.
 
 --- a/app/build.gradle	2026-12-01 14:14:50.000000000 +0000
 +++ b/app/build.gradle	2026-12-11 02:49:28.880402039 +0000
@@ -85,7 +96,7 @@
  
 
 --- a/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-11 08:25:24.817006761 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-11 10:19:48.073940994 +0000
 @@ -229,7 +229,8 @@
                          }
  
@@ -132,7 +143,7 @@
                                      LibraryScreen(
                                          viewModel = playerViewModel,
                                          onEditSong = { song ->
-@@ -442,9 +447,10 @@
+@@ -442,13 +447,16 @@
                                              }
                                          }
                                      )
@@ -143,11 +154,25 @@
 +                                    com.codetrio.spatialflow.ui.theme.TilesColorScope { EffectsScreenEntryPoint(viewmodel = playerViewModel) }
                                  }
                                  composable("settings") {
++                                    com.codetrio.spatialflow.ui.theme.TilesColorScope {
                                      SettingsScreenContent(
+                                     )
++                                    }
+                                 }
+                                 composable("tag_editor") {
+                                     editingSong?.let { song ->
 
 --- a/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt	2026-12-11 02:49:28.880485334 +0000
-@@ -66,7 +66,7 @@
++++ b/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt	2026-12-11 10:59:23.907539093 +0000
+@@ -57,6 +57,7 @@
+     override fun onCreate() {
+         super.onCreate()
+         instance = this
++        com.codetrio.spatialflow.util.ArtOverride.init(this) // MOD
+         
+         // Proactive Initialization: Connect localized persistence cache to high-speed networking engine
+         InnerTubeClient.initialize(this)
+@@ -66,7 +67,7 @@
              try {
                  com.arthenica.ffmpegkit.FFmpegKitConfig.ignoreSignal(com.arthenica.ffmpegkit.Signal.SIGXCPU)
                  com.arthenica.ffmpegkit.FFmpegKit.executeAsync("-version") { }
@@ -157,8 +182,256 @@
          }.start()
          
 
+--- a/app/src/main/java/com/codetrio/spatialflow/model/SongItem.kt	2026-12-01 14:14:50.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/model/SongItem.kt	2026-12-11 10:59:23.907163491 +0000
+@@ -55,7 +55,15 @@
+     constructor(id: Long, title: String?, artist: String?, albumId: Long, path: String?, dateAdded: Long) : 
+         this(id, title, artist, albumId, path, 0, dateAdded)
+ 
+-    fun getAlbumArtUri(): Uri? {
++    @JvmOverloads
++    fun getAlbumArtUri(ignoreOverride: Boolean = false): Uri? {
++        // MOD: user album-art override (Default / Disabled / Custom image)
++        if (!ignoreOverride) {
++            when (com.codetrio.spatialflow.util.ArtOverride.mode) {
++                "disabled" -> return null
++                "custom" -> com.codetrio.spatialflow.util.ArtOverride.customUri?.let { return it }
++            }
++        }
+         if (thumbnailUrl != null) return enhanceThumbnailUrl(thumbnailUrl!!).toUri()
+         if (albumId > 0) {
+             return "content://media/external/audio/albumart/$albumId".toUri()
+
+--- a/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt	2026-12-01 14:14:50.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt	2026-12-11 10:46:14.431651020 +0000
+@@ -153,6 +153,8 @@
+     private var reverbEffect: EnvironmentalReverb? = null
+     private var lastEffectsSessionId = -1
+     private var mainProcessor = StereoBalanceProcessor()
++    // MOD: one software EQ per ExoPlayer instance (main + crossfade player)
++    private val graphicEqs = java.util.concurrent.CopyOnWriteArrayList<GraphicEqProcessor>()
+     private var nextProcessor: StereoBalanceProcessor? = null
+ 
+     private var crossfadeDurationMs = 0
+@@ -419,10 +421,15 @@
+                 enableDecoderFallback: Boolean, audioSink: androidx.media3.exoplayer.audio.AudioSink, eventHandler: Handler,
+                 eventListener: androidx.media3.exoplayer.audio.AudioRendererEventListener, out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
+             ) {
++                val graphicEq = GraphicEqProcessor()
++                graphicEqs.add(graphicEq)
++                while (graphicEqs.size > 4) graphicEqs.removeAt(0)
++                applyGraphicEq()
+                 val customAudioSink = androidx.media3.exoplayer.audio.DefaultAudioSink.Builder(context)
+                     .setAudioProcessors(arrayOf(
+                         androidx.media3.common.audio.SonicAudioProcessor(),
+-                        processor
++                        processor,
++                        graphicEq
+                     )).build()
+                 super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback, customAudioSink, eventHandler, eventListener, out)
+             }
+@@ -1694,8 +1701,28 @@
+         audioFocusEnabled = prefs.getBoolean(KEY_AUDIO_FOCUS, true)
+     }
+ 
++    /** MOD: push the 10-band EQ / treble settings from prefs into every EQ processor. */
++    private fun applyGraphicEq() {
++        try {
++            val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
++            val enabled = prefs.getBoolean("eq10_enabled", false)
++            val gains = com.codetrio.spatialflow.ui.GraphicEqPrefs.parseGains(
++                prefs.getString("eq10_gains", "") ?: ""
++            )
++            val trebleOn = prefs.getBoolean("eq10_treble_enabled", false)
++            val treble = if (trebleOn) prefs.getFloat("eq10_treble_db", 3f) else 0f
++            // Treble boost works even when the 10-band EQ itself is switched off
++            val anyOn = enabled || trebleOn
++            val effectiveGains = if (enabled) gains else FloatArray(GraphicEqProcessor.BANDS)
++            graphicEqs.forEach { it.setParams(anyOn, effectiveGains, treble) }
++        } catch (e: Throwable) {
++            Log.e(TAG, "applyGraphicEq failed: ${e.message}")
++        }
++    }
++
+     private fun setupPreferenceListener() {
+         prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
++            if (key != null && key.startsWith("eq10_")) applyGraphicEq()
+             if (KEY_CROSSFADE_DURATION == key || KEY_AUDIO_FOCUS == key) loadAudioPreferences()
+             if (com.codetrio.spatialflow.ui.SettingsViewModel.KEY_VOLUME_NORMALIZATION_ENABLED == key || 
+                 com.codetrio.spatialflow.ui.SettingsViewModel.KEY_TARGET_LUFS == key) {
+
+--- a/app/src/main/java/com/codetrio/spatialflow/service/GraphicEqProcessor.kt	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/service/GraphicEqProcessor.kt	2026-12-11 10:46:14.395998956 +0000
+@@ -0,0 +1,166 @@
++package com.codetrio.spatialflow.service
++
++import androidx.media3.common.C
++import androidx.media3.common.audio.AudioProcessor
++import androidx.media3.common.audio.BaseAudioProcessor
++import androidx.media3.common.util.UnstableApi
++import java.nio.ByteBuffer
++import kotlin.math.PI
++import kotlin.math.cos
++import kotlin.math.pow
++import kotlin.math.sin
++import kotlin.math.sqrt
++
++/**
++ * MOD: software 10-band graphic equalizer + treble (high-shelf) boost.
++ * Runs inside the ExoPlayer audio pipeline, so it does not depend on the
++ * device's hardware Equalizer (which only offers ~5 bands).
++ */
++@UnstableApi
++class GraphicEqProcessor : BaseAudioProcessor() {
++
++    companion object {
++        val CENTER_FREQS = doubleArrayOf(31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0)
++        const val BANDS = 10
++        private const val TREBLE_FREQ = 6000.0
++        private const val Q = 1.41
++        private const val MAX_SECTIONS = BANDS + 1
++    }
++
++    private class Params(val enabled: Boolean, val gains: FloatArray, val trebleDb: Float)
++
++    @Volatile private var pending: Params = Params(false, FloatArray(BANDS), 0f)
++    private var applied: Params? = null
++
++    private var channels = 2
++    private var is16 = true
++    private var sampleRate = 44100
++
++    private var sections = 0
++    private val b0 = DoubleArray(MAX_SECTIONS)
++    private val b1 = DoubleArray(MAX_SECTIONS)
++    private val b2 = DoubleArray(MAX_SECTIONS)
++    private val a1 = DoubleArray(MAX_SECTIONS)
++    private val a2 = DoubleArray(MAX_SECTIONS)
++    private val z1 = DoubleArray(MAX_SECTIONS * 2)
++    private val z2 = DoubleArray(MAX_SECTIONS * 2)
++    private var preGain = 1.0
++    private var bypass = true
++
++    /** Called from any thread. */
++    fun setParams(enabled: Boolean, gainsDb: FloatArray, trebleDb: Float) {
++        val g = FloatArray(BANDS) { i -> if (i < gainsDb.size) gainsDb[i].coerceIn(-15f, 15f) else 0f }
++        pending = Params(enabled, g, trebleDb.coerceIn(0f, 15f))
++    }
++
++    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
++        val okEncoding = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT ||
++            inputAudioFormat.encoding == C.ENCODING_PCM_FLOAT
++        if (!okEncoding || inputAudioFormat.channelCount !in 1..2) {
++            return AudioProcessor.AudioFormat.NOT_SET // stay inactive instead of failing playback
++        }
++        channels = inputAudioFormat.channelCount
++        is16 = inputAudioFormat.encoding == C.ENCODING_PCM_16BIT
++        sampleRate = inputAudioFormat.sampleRate
++        applied = null // force coefficient rebuild
++        z1.fill(0.0); z2.fill(0.0)
++        return inputAudioFormat
++    }
++
++    private fun rebuild(p: Params) {
++        sections = 0
++        var maxBoost = 0f
++        for (i in 0 until BANDS) {
++            val g = p.gains[i]
++            if (g > maxBoost) maxBoost = g
++            val f = CENTER_FREQS[i]
++            if (g == 0f || f >= sampleRate * 0.45) continue
++            peaking(sections++, f, g.toDouble())
++        }
++        if (p.trebleDb > 0f) {
++            if (p.trebleDb > maxBoost) maxBoost = p.trebleDb
++            highShelf(sections++, TREBLE_FREQ, p.trebleDb.toDouble())
++        }
++        // Leave headroom so boosted bands don't clip
++        preGain = 10.0.pow(-(maxBoost * 0.6) / 20.0)
++        bypass = !p.enabled || sections == 0
++        applied = p
++    }
++
++    private fun peaking(i: Int, f: Double, gainDb: Double) {
++        val a = 10.0.pow(gainDb / 40.0)
++        val w0 = 2.0 * PI * f / sampleRate
++        val alpha = sin(w0) / (2.0 * Q)
++        val cw = cos(w0)
++        val a0 = 1.0 + alpha / a
++        b0[i] = (1.0 + alpha * a) / a0
++        b1[i] = (-2.0 * cw) / a0
++        b2[i] = (1.0 - alpha * a) / a0
++        a1[i] = (-2.0 * cw) / a0
++        a2[i] = (1.0 - alpha / a) / a0
++    }
++
++    private fun highShelf(i: Int, f: Double, gainDb: Double) {
++        val a = 10.0.pow(gainDb / 40.0)
++        val w0 = 2.0 * PI * f / sampleRate
++        val cw = cos(w0)
++        val alpha = sin(w0) / 2.0 * sqrt(2.0)
++        val tsa = 2.0 * sqrt(a) * alpha
++        val a0 = (a + 1) - (a - 1) * cw + tsa
++        b0[i] = a * ((a + 1) + (a - 1) * cw + tsa) / a0
++        b1[i] = -2.0 * a * ((a - 1) + (a + 1) * cw) / a0
++        b2[i] = a * ((a + 1) + (a - 1) * cw - tsa) / a0
++        a1[i] = 2.0 * ((a - 1) - (a + 1) * cw) / a0
++        a2[i] = ((a + 1) - (a - 1) * cw - tsa) / a0
++    }
++
++    private inline fun filter(x0: Double, ch: Int): Double {
++        var x = x0 * preGain
++        val base = ch * MAX_SECTIONS
++        for (s in 0 until sections) {
++            val y = b0[s] * x + z1[base + s]
++            z1[base + s] = b1[s] * x - a1[s] * y + z2[base + s]
++            z2[base + s] = b2[s] * x - a2[s] * y
++            x = y
++        }
++        return x
++    }
++
++    override fun queueInput(inputBuffer: ByteBuffer) {
++        val remaining = inputBuffer.remaining()
++        if (remaining == 0) return
++        val p = pending
++        if (p !== applied) rebuild(p)
++
++        val out = replaceOutputBuffer(remaining)
++        if (bypass) {
++            out.put(inputBuffer)
++            out.flip()
++            return
++        }
++        val bytesPerSample = if (is16) 2 else 4
++        val frameSize = bytesPerSample * channels
++        val frames = remaining / frameSize
++        for (n in 0 until frames) {
++            for (c in 0 until channels) {
++                if (is16) {
++                    val x = inputBuffer.short / 32768.0
++                    val y = filter(x, c)
++                    out.putShort((y * 32768.0).toInt().coerceIn(-32768, 32767).toShort())
++                } else {
++                    val x = inputBuffer.float.toDouble()
++                    val y = filter(x, c)
++                    out.putFloat(y.toFloat().coerceIn(-1f, 1f))
++                }
++            }
++        }
++        // copy any trailing partial-frame bytes unchanged
++        while (inputBuffer.hasRemaining()) out.put(inputBuffer.get())
++        out.flip()
++    }
++
++    override fun onReset() {
++        z1.fill(0.0); z2.fill(0.0)
++        applied = null
++    }
++}
+
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt	2026-12-11 03:00:41.156294134 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt	2026-12-11 10:46:14.429388158 +0000
 @@ -282,7 +282,7 @@
      Column(
          modifier = Modifier
@@ -168,9 +441,196 @@
              .statusBarsPadding()
              // Offset for Navigation Rail in landscape (80dp + margin)
              .then(if (isLandscape) Modifier.padding(start = 88.dp) else Modifier)
+@@ -327,7 +327,8 @@
+                         { SwitchSection("8D Audio", "Spatial 360° rotating audio effect for an immersive sound stage experience.", is8DEnabled, on8DToggle, isInteractionEnabled, infoTooltip = "8D only works on Local/Downloaded Songs") },
+                         { ReverbSection(isReverbEnabled, onReverbToggle, reverbPreset, onReverbPresetChange, isInteractionEnabled) },
+                         { LabelSliderSection("Bass Boost", "Bass Level", bassLevel, -15f..15f, isBassEnabled, onBassToggle, onBassLevelChange, isInteractionEnabled) },
+-                        { EqualizerSection(isEqualizerEnabled, onEqualizerToggle, eqBands, onEqBandChange, isInteractionEnabled) }
++                        { GraphicEqSection(isInteractionEnabled) },
++                        { TrebleBoostSection(isInteractionEnabled) }
+                     )
+                 )
+             }
+
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/GraphicEqSection.kt	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/GraphicEqSection.kt	2026-12-11 10:46:14.400613118 +0000
+@@ -0,0 +1,161 @@
++package com.codetrio.spatialflow.ui
++
++import android.content.Context
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Box
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.Spacer
++import androidx.compose.foundation.layout.fillMaxHeight
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.height
++import androidx.compose.foundation.layout.padding
++import androidx.compose.foundation.layout.requiredWidth
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedButton
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.remember
++import androidx.compose.ui.Alignment
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.graphics.TransformOrigin
++import androidx.compose.ui.graphics.graphicsLayer
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.text.style.TextAlign
++import androidx.compose.ui.unit.dp
++import androidx.core.content.edit
++import com.codetrio.spatialflow.ui.theme.observeKey
++
++/** MOD: prefs keys shared with AudioPlaybackService. */
++object GraphicEqPrefs {
++    const val PREFS = "AppSettings"
++    const val KEY_ENABLED = "eq10_enabled"
++    const val KEY_GAINS = "eq10_gains"          // comma separated dB, 10 values
++    const val KEY_TREBLE_ENABLED = "eq10_treble_enabled"
++    const val KEY_TREBLE_DB = "eq10_treble_db"
++
++    fun parseGains(s: String): FloatArray {
++        val out = FloatArray(10)
++        s.split(",").forEachIndexed { i, v -> if (i < 10) out[i] = v.trim().toFloatOrNull() ?: 0f }
++        return out
++    }
++}
++
++private val EQ_LABELS = listOf("31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k")
++
++@Composable
++private fun EqContainer(content: @Composable androidx.compose.foundation.layout.ColumnScope.() -> Unit) {
++    Column(
++        modifier = Modifier.fillMaxWidth().padding(horizontal = 28.dp, vertical = 24.dp),
++        content = content
++    )
++}
++
++@Composable
++fun GraphicEqSection(interactionEnabled: Boolean) {
++    val ctx = LocalContext.current
++    val prefs = remember(ctx) { ctx.getSharedPreferences(GraphicEqPrefs.PREFS, Context.MODE_PRIVATE) }
++    val enabled by prefs.observeKey(GraphicEqPrefs.KEY_ENABLED, false)
++    val gainsStr by prefs.observeKey(GraphicEqPrefs.KEY_GAINS, "0,0,0,0,0,0,0,0,0,0")
++    val gains = remember(gainsStr) { GraphicEqPrefs.parseGains(gainsStr) }
++    val active = enabled && interactionEnabled
++
++    fun saveGains(g: FloatArray) {
++        prefs.edit { putString(GraphicEqPrefs.KEY_GAINS, g.joinToString(",") { "%.1f".format(java.util.Locale.US, it) }) }
++    }
++
++    EqContainer {
++        Row(verticalAlignment = Alignment.CenterVertically) {
++            Text("10-Band Equalizer", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
++            ExpressiveSwitch(
++                checked = enabled,
++                onCheckedChange = { prefs.edit { putBoolean(GraphicEqPrefs.KEY_ENABLED, it) } },
++                enabled = interactionEnabled
++            )
++        }
++        Spacer(Modifier.height(12.dp))
++        Row(Modifier.fillMaxWidth()) {
++            EQ_LABELS.forEach {
++                Text(it, style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f), textAlign = TextAlign.Center, maxLines = 1)
++            }
++        }
++        Spacer(Modifier.height(24.dp))
++        Row(
++            Modifier.fillMaxWidth().height(220.dp),
++            horizontalArrangement = Arrangement.SpaceEvenly,
++            verticalAlignment = Alignment.CenterVertically
++        ) {
++            gains.forEachIndexed { index, value ->
++                Box(Modifier.weight(1f).fillMaxHeight(), contentAlignment = Alignment.Center) {
++                    ResponsiveSlider(
++                        value = value,
++                        onValueChange = { v ->
++                            val g = gains.copyOf()
++                            g[index] = Math.round(v * 2f) / 2f
++                            saveGains(g)
++                        },
++                        valueRange = -12f..12f,
++                        enabled = active,
++                        modifier = Modifier
++                            .graphicsLayer { rotationZ = 270f; transformOrigin = TransformOrigin.Center }
++                            .requiredWidth(180.dp)
++                    )
++                }
++            }
++        }
++        Spacer(Modifier.height(16.dp))
++        Row(Modifier.fillMaxWidth()) {
++            gains.forEach {
++                Text(
++                    "%+.0f".format(java.util.Locale.US, it),
++                    style = MaterialTheme.typography.labelSmall,
++                    color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
++                    modifier = Modifier.weight(1f), textAlign = TextAlign.Center, maxLines = 1
++                )
++            }
++        }
++        Text("Hz / dB", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.outline,
++            modifier = Modifier.fillMaxWidth().padding(top = 4.dp), textAlign = TextAlign.Center)
++        OutlinedButton(
++            onClick = { saveGains(FloatArray(10)) },
++            enabled = active,
++            modifier = Modifier.padding(top = 8.dp)
++        ) { Text("Reset bands") }
++    }
++}
++
++@Composable
++fun TrebleBoostSection(interactionEnabled: Boolean) {
++    val ctx = LocalContext.current
++    val prefs = remember(ctx) { ctx.getSharedPreferences(GraphicEqPrefs.PREFS, Context.MODE_PRIVATE) }
++    val enabled by prefs.observeKey(GraphicEqPrefs.KEY_TREBLE_ENABLED, false)
++    val db by prefs.observeKey(GraphicEqPrefs.KEY_TREBLE_DB, 3f)
++
++    EqContainer {
++        Row(verticalAlignment = Alignment.CenterVertically) {
++            Text("Treble Boost", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
++            ExpressiveSwitch(
++                checked = enabled,
++                onCheckedChange = { prefs.edit { putBoolean(GraphicEqPrefs.KEY_TREBLE_ENABLED, it) } },
++                enabled = interactionEnabled
++            )
++        }
++        Spacer(Modifier.height(12.dp))
++        Row(verticalAlignment = Alignment.CenterVertically) {
++            Text("Treble Level (above ~6 kHz)", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
++            Text(
++                "+%.1f dB".format(java.util.Locale.US, db),
++                style = MaterialTheme.typography.labelLarge,
++                color = if (enabled && interactionEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline
++            )
++        }
++        Spacer(Modifier.height(8.dp))
++        ResponsiveSlider(
++            value = db,
++            onValueChange = { prefs.edit { putFloat(GraphicEqPrefs.KEY_TREBLE_DB, Math.round(it * 2f) / 2f) } },
++            valueRange = 0f..12f,
++            enabled = enabled && interactionEnabled
++        )
++    }
++}
+
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt	2026-12-01 14:14:50.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt	2026-12-11 10:59:23.910421090 +0000
+@@ -1105,7 +1105,7 @@
+                     // Integrated shared artwork layer. In lyrics mode the same ArtworkPager
+                     // moves into the app bar as a compact thumbnail instead of being hidden.
+                     val screenWidth = LocalConfiguration.current.screenWidthDp
+-                    val albumArtSizeDp = (screenWidth * 0.9f).dp
++                    val albumArtSizeDp = (screenWidth * com.codetrio.spatialflow.ui.theme.rememberArtSizeFraction()).dp
+                     val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
+ 
+                     Box(
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt	2026-12-11 05:24:19.547741956 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt	2026-12-11 10:59:23.911254018 +0000
 @@ -1013,7 +1013,7 @@
              }
          },
@@ -189,7 +649,7 @@
              .statusBarsPadding()
              .then(if (isLandscape) Modifier.padding(start = 88.dp) else Modifier)
              .nestedScroll(nestedScrollConnection)
-@@ -1698,6 +1698,14 @@
+@@ -1698,6 +1698,18 @@
                  add { HideNavLabelsRow(hideNavLabels, onHideNavLabelsChange) }
                  add { DynamicNavStyleRow(dynamicNavStyle, onDynamicNavStyleChange) }
              })
@@ -198,13 +658,17 @@
 +            SettingsHeader("Background")
 +            SettingsGroupCard(listOf { com.codetrio.spatialflow.ui.theme.CustomBackgroundSettings() })
 +
++            // MOD: album art options
++            SettingsHeader("Album art")
++            SettingsGroupCard(listOf { com.codetrio.spatialflow.ui.theme.AlbumArtSettings() })
++
 +            // MOD: custom colours + button size
 +            SettingsHeader("Colors & buttons")
 +            SettingsGroupCard(listOf { com.codetrio.spatialflow.ui.theme.CustomColorSettings() })
          }
      }
  }
-@@ -2108,7 +2116,7 @@
+@@ -2108,7 +2120,7 @@
                  },
                  scrollBehavior = scrollBehavior,
                  colors = TopAppBarDefaults.largeTopAppBarColors(
@@ -213,6 +677,27 @@
                      scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                      titleContentColor = MaterialTheme.colorScheme.primary
                  )
+
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/TagEditorFragment.kt	2026-12-01 14:14:50.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/TagEditorFragment.kt	2026-12-11 10:59:23.909060923 +0000
+@@ -169,7 +169,7 @@
+             )
+         },
+         onChangeCoverArt = { pickImageLauncher.launch("image/*") },
+-        onDownloadCoverArt = { _ -> downloadCoverArt(context, scope, selectedImageUri ?: song.getAlbumArtUri()) }
++        onDownloadCoverArt = { _ -> downloadCoverArt(context, scope, selectedImageUri ?: song.getAlbumArtUri(ignoreOverride = true)) }
+     )
+ }
+ 
+@@ -531,7 +531,7 @@
+         } else {
+             withContext(Dispatchers.IO) {
+                 val embedded = song.getEmbeddedPicture(context)
+-                val model = embedded ?: song.getAlbumArtUri()
++                val model = embedded ?: song.getAlbumArtUri(ignoreOverride = true)
+                 if (model != null) {
+                     try {
+                         val future = Glide.with(context)
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/explore/AccountScreen.kt	2026-12-01 14:14:50.000000000 +0000
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/AccountScreen.kt	2026-12-11 05:24:19.547381996 +0000
@@ -229,6 +714,18 @@
              )
          }
      ) { padding ->
+
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreComponents.kt	2026-12-01 14:14:50.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreComponents.kt	2026-12-11 10:19:48.073632859 +0000
+@@ -1126,7 +1126,7 @@
+ ) {
+     Row(
+         modifier = Modifier.fillMaxWidth()
+-            .background(MaterialTheme.colorScheme.background)
++            .background((com.codetrio.spatialflow.ui.theme.rememberCustomColor(com.codetrio.spatialflow.ui.theme.CustomColors.KEY_TILES) ?: MaterialTheme.colorScheme.background))
+             .pointerInput(Unit) {
+                 awaitPointerEventScope {
+                     while (true) {
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreScreen.kt	2026-12-01 14:14:50.000000000 +0000
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreScreen.kt	2026-12-11 03:00:41.156076964 +0000
@@ -266,9 +763,53 @@
          Box(
              modifier = Modifier
 
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt	2026-12-01 14:14:50.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt	2026-12-11 10:59:23.909777545 +0000
+@@ -24,6 +24,7 @@
+ import androidx.compose.ui.unit.dp
+ import androidx.core.net.toUri
+ import coil.compose.AsyncImage
++import com.codetrio.spatialflow.ui.theme.observeKey
+ import coil.compose.AsyncImagePainter
+ import coil.request.ImageRequest
+ import com.codetrio.spatialflow.R
+@@ -40,6 +41,11 @@
+     modifier: Modifier = Modifier,
+     userScrollEnabled: Boolean = true
+ ) {
++    // MOD: album-art override (Default / Disabled / Custom)
++    val artPrefs = remember(context) { context.getSharedPreferences("AppSettings", Context.MODE_PRIVATE) }
++    val artMode by artPrefs.observeKey("art_mode", "default")
++    val artCustomFile by artPrefs.observeKey("art_custom_file", "")
++
+     val pagerState = rememberPagerState(
+         initialPage = currentSongIndex.coerceAtLeast(0)
+     ) {
+@@ -70,10 +76,18 @@
+             modifier = Modifier.fillMaxSize()
+         ) { page ->
+             val song = if (page == currentSongIndex) currentSong else (songList.getOrNull(page) ?: currentSong)
+-            val rawUri = song.getAlbumArtUri()
++            val rawUri = song.getAlbumArtUri(ignoreOverride = true)
+             val videoId = song.videoId
+ 
+-            val artworkUrl = if (rawUri != null && rawUri.toString().isNotEmpty()) {
++            val customArtFile = if (artMode == "custom" && artCustomFile.isNotEmpty()) {
++                java.io.File(context.filesDir, artCustomFile).takeIf { it.exists() }
++            } else null
++
++            val artworkUrl = if (artMode == "disabled") {
++                null
++            } else if (customArtFile != null) {
++                android.net.Uri.fromFile(customArtFile).toString()
++            } else if (rawUri != null && rawUri.toString().isNotEmpty()) {
+                 SongItem.enhanceThumbnailUrl(rawUri.toString())
+             } else if (!videoId.isNullOrEmpty()) {
+                 "https://img.youtube.com/vi/$videoId/hqdefault.jpg"
+
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt	2026-12-11 05:24:19.548102402 +0000
-@@ -318,12 +318,21 @@
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt	2026-12-11 10:59:23.910037820 +0000
+@@ -318,16 +318,25 @@
          }
      }
  
@@ -291,6 +832,11 @@
          val configuration = LocalConfiguration.current
          val screenWidth = configuration.screenWidthDp.dp
          val screenHeight = configuration.screenHeightDp.dp
+-        val albumArtSize = screenWidth * 0.9f
++        val albumArtSize = screenWidth * com.codetrio.spatialflow.ui.theme.rememberArtSizeFraction()
+ 
+         val density = androidx.compose.ui.platform.LocalDensity.current
+         val statusBarTopDp = with(density) { androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(this).toDp() }
 @@ -591,12 +600,12 @@
                                  Modifier
                                      .animateWidth(interactionSource)
@@ -363,6 +909,150 @@
                                  )
                              }
                          }
+
+--- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt	2026-12-11 10:59:23.869229010 +0000
+@@ -0,0 +1,140 @@
++package com.codetrio.spatialflow.ui.theme
++
++import android.content.Context
++import android.graphics.Bitmap
++import android.graphics.BitmapFactory
++import android.net.Uri
++import androidx.activity.compose.rememberLauncherForActivityResult
++import androidx.activity.result.contract.ActivityResultContracts
++import androidx.compose.foundation.layout.Arrangement
++import androidx.compose.foundation.layout.Column
++import androidx.compose.foundation.layout.Row
++import androidx.compose.foundation.layout.fillMaxWidth
++import androidx.compose.foundation.layout.padding
++import androidx.compose.material3.Button
++import androidx.compose.material3.MaterialTheme
++import androidx.compose.material3.OutlinedButton
++import androidx.compose.material3.Slider
++import androidx.compose.material3.Text
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.remember
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.platform.LocalContext
++import androidx.compose.ui.unit.dp
++import androidx.core.content.edit
++import com.codetrio.spatialflow.util.ArtOverride
++import java.io.File
++
++private fun artPrefs(ctx: Context) = ctx.getSharedPreferences(ArtOverride.PREFS, Context.MODE_PRIVATE)
++
++/** Full-player artwork size as a fraction of screen width (0.5 - 0.95). */
++@Composable
++fun rememberArtSizeFraction(): Float {
++    val ctx = LocalContext.current
++    val prefs = remember(ctx) { artPrefs(ctx) }
++    val size by prefs.observeKey(ArtOverride.KEY_SIZE, 0.9f)
++    return size.coerceIn(0.5f, 0.95f)
++}
++
++object AlbumArtStore {
++    private const val MAX_EDGE = 1200
++
++    fun import(ctx: Context, uri: Uri): Boolean = try {
++        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
++        ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
++        var sample = 1
++        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_EDGE) sample *= 2
++        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
++        val bmp = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
++        if (bmp == null) false else {
++            val prefs = artPrefs(ctx)
++            val old = prefs.getString(ArtOverride.KEY_CUSTOM_FILE, "") ?: ""
++            // Unique file name so the image cache never shows a stale picture
++            val name = "custom_art_${System.currentTimeMillis()}.jpg"
++            File(ctx.filesDir, name).outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
++            bmp.recycle()
++            if (old.isNotEmpty()) File(ctx.filesDir, old).delete()
++            prefs.edit {
++                putString(ArtOverride.KEY_CUSTOM_FILE, name)
++                putString(ArtOverride.KEY_MODE, "custom")
++            }
++            true
++        }
++    } catch (_: Throwable) { false }
++
++    fun remove(ctx: Context) {
++        val prefs = artPrefs(ctx)
++        val old = prefs.getString(ArtOverride.KEY_CUSTOM_FILE, "") ?: ""
++        if (old.isNotEmpty()) File(ctx.filesDir, old).delete()
++        prefs.edit {
++            putString(ArtOverride.KEY_CUSTOM_FILE, "")
++            putString(ArtOverride.KEY_MODE, "default")
++        }
++    }
++}
++
++@Composable
++private fun ChoiceButton(label: String, selected: Boolean, onClick: () -> Unit) {
++    if (selected) Button(onClick = onClick) { Text(label) }
++    else OutlinedButton(onClick = onClick) { Text(label) }
++}
++
++@Composable
++fun AlbumArtSettings() {
++    val ctx = LocalContext.current
++    val prefs = remember(ctx) { artPrefs(ctx) }
++    val mode by prefs.observeKey(ArtOverride.KEY_MODE, "default")
++    val size by prefs.observeKey(ArtOverride.KEY_SIZE, 0.9f)
++    val customFile by prefs.observeKey(ArtOverride.KEY_CUSTOM_FILE, "")
++    val hasCustom = customFile.isNotEmpty() && File(ctx.filesDir, customFile).exists()
++
++    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
++        if (uri != null) AlbumArtStore.import(ctx, uri)
++    }
++
++    fun setMode(m: String) = prefs.edit { putString(ArtOverride.KEY_MODE, m) }
++
++    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
++        Text("Album art", style = MaterialTheme.typography.bodyLarge)
++        Text(
++            "Applies to the player, mini player, queue and notification. Lists update when you reopen them.",
++            style = MaterialTheme.typography.bodyMedium,
++            color = MaterialTheme.colorScheme.onSurfaceVariant
++        )
++        Row(
++            Modifier.fillMaxWidth().padding(top = 8.dp),
++            horizontalArrangement = Arrangement.spacedBy(8.dp)
++        ) {
++            ChoiceButton("Default", mode == "default") { setMode("default") }
++            ChoiceButton("Disabled", mode == "disabled") { setMode("disabled") }
++            ChoiceButton("Custom", mode == "custom") {
++                if (hasCustom) setMode("custom") else picker.launch("image/*")
++            }
++        }
++        if (mode == "custom" || hasCustom) {
++            Row(Modifier.fillMaxWidth().padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++                Button(onClick = { picker.launch("image/*") }) { Text(if (hasCustom) "Change image" else "Choose image") }
++                if (hasCustom) OutlinedButton(onClick = { AlbumArtStore.remove(ctx) }) { Text("Remove") }
++            }
++        }
++
++        Text(
++            "Player art size: ${(size * 100).toInt()}%",
++            style = MaterialTheme.typography.bodyLarge,
++            modifier = Modifier.padding(top = 16.dp)
++        )
++        Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
++            listOf("Small" to 0.6f, "Medium" to 0.75f, "Large" to 0.9f, "Max" to 0.95f).forEach { (label, v) ->
++                ChoiceButton(label, kotlin.math.abs(size - v) < 0.01f) {
++                    prefs.edit { putFloat(ArtOverride.KEY_SIZE, v) }
++                }
++            }
++        }
++        Slider(
++            value = size.coerceIn(0.5f, 0.95f),
++            onValueChange = { prefs.edit { putFloat(ArtOverride.KEY_SIZE, (Math.round(it * 20f) / 20f)) } },
++            valueRange = 0.5f..0.95f
++        )
++    }
++}
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomBackground.kt	1970-01-01 00:00:00.000000000 +0000
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomBackground.kt	2026-12-11 03:00:52.469827726 +0000
@@ -553,8 +1243,8 @@
 +}
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt	1970-01-01 00:00:00.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt	2026-12-11 08:25:24.816518028 +0000
-@@ -0,0 +1,264 @@
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt	2026-12-11 10:19:41.141604089 +0000
+@@ -0,0 +1,268 @@
 +package com.codetrio.spatialflow.ui.theme
 +
 +import android.content.Context
@@ -653,16 +1343,20 @@
 +
 +/** Wrap the Library screen so its cards/surfaces use the user's Library colour. */
 +@Composable
-+fun LibraryColorScope(content: @Composable () -> Unit) = SurfaceColorScope(CustomColors.KEY_LIBRARY, content)
++fun LibraryColorScope(content: @Composable () -> Unit) =
++    SurfaceColorScope(CustomColors.KEY_LIBRARY, CustomColors.KEY_TILES, content)
 +
 +/** Wrap Explore / Effects so their tiles use the user's Tiles colour. */
 +@Composable
-+fun TilesColorScope(content: @Composable () -> Unit) = SurfaceColorScope(CustomColors.KEY_TILES, content)
++fun TilesColorScope(content: @Composable () -> Unit) =
++    SurfaceColorScope(CustomColors.KEY_TILES, null, content)
 +
 +@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 +@Composable
-+private fun SurfaceColorScope(key: String, content: @Composable () -> Unit) {
-+    val c = rememberCustomColor(key)
++private fun SurfaceColorScope(key: String, fallbackKey: String?, content: @Composable () -> Unit) {
++    val primary = rememberCustomColor(key)
++    val fallback = if (fallbackKey != null) rememberCustomColor(fallbackKey) else null
++    val c = primary ?: fallback
 +    if (c == null) {
 +        content()
 +        return
@@ -691,8 +1385,8 @@
 +
 +    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
 +        ColorRow("Accent color", "Buttons, sliders, highlights", CustomColors.KEY_ACCENT)
-+        ColorRow("Library", "Cards and lists in Library", CustomColors.KEY_LIBRARY)
-+        ColorRow("Tiles", "Explore and Effects tiles", CustomColors.KEY_TILES)
++        ColorRow("Library", "Overrides Tiles inside Library", CustomColors.KEY_LIBRARY)
++        ColorRow("Tiles", "Explore, Library, Effects and Settings tiles", CustomColors.KEY_TILES)
 +        ColorRow("Header", "Top bars", CustomColors.KEY_HEADER)
 +        ColorRow("Navigation bar", "Bottom bar", CustomColors.KEY_NAV)
 +        ColorRow("Player buttons", "Play, previous, next", CustomColors.KEY_BUTTONS)
@@ -844,6 +1538,67 @@
          typography = Typography,
          motionScheme = MotionScheme.expressive(),
          content = content
+
+--- a/app/src/main/java/com/codetrio/spatialflow/util/ArtOverride.kt	1970-01-01 00:00:00.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/util/ArtOverride.kt	2026-12-11 10:59:23.867870721 +0000
+@@ -0,0 +1,45 @@
++package com.codetrio.spatialflow.util
++
++import android.content.Context
++import android.content.SharedPreferences
++import android.net.Uri
++import java.io.File
++
++/**
++ * MOD: global album-art override (Default / Disabled / Custom image).
++ * Kept in sync with SharedPreferences so non-Compose code (notification, lists, widget)
++ * can honour the setting through SongItem.getAlbumArtUri().
++ */
++object ArtOverride {
++    const val PREFS = "AppSettings"
++    const val KEY_MODE = "art_mode"            // "default" | "disabled" | "custom"
++    const val KEY_SIZE = "art_size"            // fraction of screen width for the full-player art
++    const val KEY_CUSTOM_FILE = "art_custom_file"
++
++    @Volatile var mode: String = "default"
++        private set
++    @Volatile var customUri: Uri? = null
++        private set
++
++    private var listener: SharedPreferences.OnSharedPreferenceChangeListener? = null
++
++    fun init(context: Context) {
++        val app = context.applicationContext
++        val prefs = app.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++        load(prefs, app.filesDir)
++        listener = SharedPreferences.OnSharedPreferenceChangeListener { p, key ->
++            if (key != null && key.startsWith("art_")) load(p, app.filesDir)
++        }
++        prefs.registerOnSharedPreferenceChangeListener(listener)
++    }
++
++    private fun load(prefs: SharedPreferences, dir: File) {
++        mode = prefs.getString(KEY_MODE, "default") ?: "default"
++        val name = prefs.getString(KEY_CUSTOM_FILE, "") ?: ""
++        val f = if (name.isNotEmpty()) File(dir, name) else null
++        customUri = if (f != null && f.exists()) Uri.fromFile(f) else null
++    }
++
++    /** True when real album art (embedded or online) must be ignored. */
++    fun replacesArt(): Boolean = mode == "disabled" || (mode == "custom" && customUri != null)
++}
+
+--- a/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedViewModel.kt	2026-12-01 14:14:50.000000000 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedViewModel.kt	2026-12-11 10:59:23.908286156 +0000
+@@ -949,7 +949,7 @@
+     }
+ 
+     private suspend fun extractColorsFromArtwork(song: SongItem, embeddedArtwork: ByteArray?): Triple<Int, Int, Int> {
+-        val artworkSource = embeddedArtwork ?: song.getAlbumArtUri() ?: R.drawable.ic_music_note
++        val artworkSource = (if (com.codetrio.spatialflow.util.ArtOverride.replacesArt()) null else embeddedArtwork) ?: song.getAlbumArtUri() ?: R.drawable.ic_music_note
+         
+         val request = ImageRequest.Builder(appContext)
+             .data(artworkSource)
 
 --- a/gradle/gradle-daemon-jvm.properties	2026-12-01 14:14:50.000000000 +0000
 +++ b/gradle/gradle-daemon-jvm.properties	1970-01-01 00:00:00.000000000 +0000
