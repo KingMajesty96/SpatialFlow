@@ -1,4 +1,3 @@
-
 --- a/ROG_MOD_NOTES.md	1970-01-01 00:00:00.000000000 +0000
 +++ b/ROG_MOD_NOTES.md	2026-12-11 10:59:30.412995163 +0000
 @@ -0,0 +1,38 @@
@@ -36,7 +35,7 @@
 +settings stored in prefs (eq10_*). Bass Boost still uses the device equalizer.
 +
 +## Feature: album art options
-+Settings > Appearance > Album art: Default / Disabled (placeholder icon) / Custom image, and full-player art size (50-95%).
++Settings > Appearance > Album art: Default / Disabled (placeholder icon) / Custom image (supports transparent PNG), and full-player art size (50-95%).
 +Files: util/ArtOverride.kt, ui/theme/AlbumArtOptions.kt (new); hooks in SongItem.getAlbumArtUri(ignoreOverride), ArtworkPager,
 +FullPlayer, PlayerBottomSheetCompose, PlayerSharedViewModel (colour extraction), TagEditor (ignores the override).
 +Not covered: online browse thumbnails on Explore (playlist/album cards), which load their own URLs.
@@ -912,7 +911,7 @@
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt	1970-01-01 00:00:00.000000000 +0000
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt	2026-12-11 10:59:23.869229010 +0000
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,143 @@
 +package com.codetrio.spatialflow.ui.theme
 +
 +import android.content.Context
@@ -958,16 +957,24 @@
 +    fun import(ctx: Context, uri: Uri): Boolean = try {
 +        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
 +        ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
++        val isPngMime = ctx.contentResolver.getType(uri)?.equals("image/png", ignoreCase = true) == true
 +        var sample = 1
 +        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_EDGE) sample *= 2
-+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
++        val opts = BitmapFactory.Options().apply {
++            inSampleSize = sample
++            inPreferredConfig = Bitmap.Config.ARGB_8888
++        }
 +        val bmp = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
 +        if (bmp == null) false else {
 +            val prefs = artPrefs(ctx)
 +            val old = prefs.getString(ArtOverride.KEY_CUSTOM_FILE, "") ?: ""
++            val keepPng = isPngMime || bmp.hasAlpha()
++            val ext = if (keepPng) "png" else "jpg"
++            val format = if (keepPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
++            val quality = if (keepPng) 100 else 90
 +            // Unique file name so the image cache never shows a stale picture
-+            val name = "custom_art_${System.currentTimeMillis()}.jpg"
-+            File(ctx.filesDir, name).outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 90, it) }
++            val name = "custom_art_${System.currentTimeMillis()}.$ext"
++            File(ctx.filesDir, name).outputStream().use { bmp.compress(format, quality, it) }
 +            bmp.recycle()
 +            if (old.isNotEmpty()) File(ctx.filesDir, old).delete()
 +            prefs.edit {
