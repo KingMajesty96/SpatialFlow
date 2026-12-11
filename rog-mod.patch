@@ -1,6 +1,7 @@
+
 --- a/ROG_MOD_NOTES.md	1970-01-01 00:00:00.000000000 +0000
-+++ b/ROG_MOD_NOTES.md	2026-12-11 10:59:30.412995163 +0000
-@@ -0,0 +1,38 @@
++++ b/ROG_MOD_NOTES.md	2026-12-11 13:28:07.071038029 +0000
+@@ -0,0 +1,44 @@
 +# SpatialFlow – ROG Phone 1 fork notes
 +Changes:
 +- Release builds are always signed (debug key fallback) – unsigned APKs cannot be installed.
@@ -35,13 +36,19 @@
 +settings stored in prefs (eq10_*). Bass Boost still uses the device equalizer.
 +
 +## Feature: album art options
-+Settings > Appearance > Album art: Default / Disabled (placeholder icon) / Custom image (supports transparent PNG), and full-player art size (50-95%).
++Settings > Appearance > Album art: Default / Disabled (placeholder icon) / Custom image, and full-player art size (50-95%).
 +Files: util/ArtOverride.kt, ui/theme/AlbumArtOptions.kt (new); hooks in SongItem.getAlbumArtUri(ignoreOverride), ArtworkPager,
 +FullPlayer, PlayerBottomSheetCompose, PlayerSharedViewModel (colour extraction), TagEditor (ignores the override).
 +Not covered: online browse thumbnails on Explore (playlist/album cards), which load their own URLs.
++
++## Feature: PNG (transparent) custom album art
++Custom art keeps transparency: images with alpha are stored as PNG (others as JPEG). Re-pick the image after updating.
++Custom art is shown uncropped (ContentScale.Fit), without rounded clip or shadow in the full player.
++Art size no longer moves the player buttons: the layout slot is fixed at 90% of the width and the art is centred in it
++(FullPlayer.kt, PlayerBottomSheetCompose.kt, ArtworkPager.kt, AlbumArtOptions.kt).
 
 --- a/app/build.gradle	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/build.gradle	2026-12-11 02:49:28.880402039 +0000
++++ b/app/build.gradle	2026-12-11 13:28:04.938571379 +0000
 @@ -37,6 +37,8 @@
          targetSdk 37
          versionCode 8
@@ -95,7 +102,7 @@
  
 
 --- a/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-11 10:19:48.073940994 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-11 13:28:04.560905192 +0000
 @@ -229,7 +229,8 @@
                          }
  
@@ -162,7 +169,7 @@
                                      editingSong?.let { song ->
 
 --- a/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt	2026-12-11 10:59:23.907539093 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt	2026-12-11 13:28:04.561027509 +0000
 @@ -57,6 +57,7 @@
      override fun onCreate() {
          super.onCreate()
@@ -182,7 +189,7 @@
          
 
 --- a/app/src/main/java/com/codetrio/spatialflow/model/SongItem.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/model/SongItem.kt	2026-12-11 10:59:23.907163491 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/model/SongItem.kt	2026-12-11 13:28:04.566473844 +0000
 @@ -55,7 +55,15 @@
      constructor(id: Long, title: String?, artist: String?, albumId: Long, path: String?, dateAdded: Long) : 
          this(id, title, artist, albumId, path, 0, dateAdded)
@@ -202,7 +209,7 @@
              return "content://media/external/audio/albumart/$albumId".toUri()
 
 --- a/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt	2026-12-11 10:46:14.431651020 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt	2026-12-11 13:28:04.566812541 +0000
 @@ -153,6 +153,8 @@
      private var reverbEffect: EnvironmentalReverb? = null
      private var lastEffectsSessionId = -1
@@ -260,7 +267,7 @@
                  com.codetrio.spatialflow.ui.SettingsViewModel.KEY_TARGET_LUFS == key) {
 
 --- a/app/src/main/java/com/codetrio/spatialflow/service/GraphicEqProcessor.kt	1970-01-01 00:00:00.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/service/GraphicEqProcessor.kt	2026-12-11 10:46:14.395998956 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/service/GraphicEqProcessor.kt	2026-12-11 13:28:04.587037940 +0000
 @@ -0,0 +1,166 @@
 +package com.codetrio.spatialflow.service
 +
@@ -430,7 +437,7 @@
 +}
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt	2026-12-11 10:46:14.429388158 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt	2026-12-11 13:28:04.719904436 +0000
 @@ -282,7 +282,7 @@
      Column(
          modifier = Modifier
@@ -452,7 +459,7 @@
              }
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/GraphicEqSection.kt	1970-01-01 00:00:00.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/GraphicEqSection.kt	2026-12-11 10:46:14.400613118 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/GraphicEqSection.kt	2026-12-11 13:28:04.590561676 +0000
 @@ -0,0 +1,161 @@
 +package com.codetrio.spatialflow.ui
 +
@@ -617,19 +624,42 @@
 +}
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt	2026-12-11 10:59:23.910421090 +0000
-@@ -1105,7 +1105,7 @@
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt	2026-12-11 13:28:04.923037952 +0000
+@@ -1105,7 +1105,10 @@
                      // Integrated shared artwork layer. In lyrics mode the same ArtworkPager
                      // moves into the app bar as a compact thumbnail instead of being hidden.
                      val screenWidth = LocalConfiguration.current.screenWidthDp
 -                    val albumArtSizeDp = (screenWidth * 0.9f).dp
++                    // MOD: visual art size (user setting) vs. fixed layout slot (keeps player buttons in place)
 +                    val albumArtSizeDp = (screenWidth * com.codetrio.spatialflow.ui.theme.rememberArtSizeFraction()).dp
++                    val albumArtSlotDp = (screenWidth * 0.9f).dp
++                    val customArtActive = com.codetrio.spatialflow.ui.theme.rememberCustomArtActive()
                      val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
  
                      Box(
+@@ -1128,13 +1131,15 @@
+ 
+                                 val yStartPx = 16.dp.toPx()
+                                 val minTopOffsetDp = with(density) { statusBarTopPx.toDp() } + 68.dp // Removed 16.dp extra gap
+-                                val topOffsetDp = ((containerHeight - albumArtSizeDp) / 2f - 220.dp).coerceAtLeast(minTopOffsetDp)
+-                                val yEndPx = with(density) { topOffsetDp.toPx() }
++                                val topOffsetDp = ((containerHeight - albumArtSlotDp) / 2f - 220.dp).coerceAtLeast(minTopOffsetDp)
++                                // centre the (possibly smaller/larger) art inside the fixed slot
++                                val yEndPx = with(density) { (topOffsetDp + (albumArtSlotDp - albumArtSizeDp) / 2f).toPx() }
+ 
+                                 val normalX = androidx.compose.ui.util.lerp(xStartPx, xEndPx, t)
+                                 val normalY = androidx.compose.ui.util.lerp(yStartPx, yEndPx, t)
+-                                val normalCornerRadius = androidx.compose.ui.util.lerp(fullSizePx / 2f, 16.dp.toPx(), t)
+-                                val normalShadow = androidx.compose.ui.util.lerp(0f, 16.dp.toPx(), t)
++                                // MOD: custom (PNG) art is shown as-is: no rounded clip and no shadow when fully expanded
++                                val normalCornerRadius = androidx.compose.ui.util.lerp(fullSizePx / 2f, if (customArtActive) 0f else 16.dp.toPx(), t)
++                                val normalShadow = androidx.compose.ui.util.lerp(0f, if (customArtActive) 0f else 16.dp.toPx(), t)
+ 
+                                 val appBarThumbSizePx = 44.dp.toPx()
+                                 val appBarScale = appBarThumbSizePx / fullSizePx
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt	2026-12-11 10:59:23.911254018 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt	2026-12-11 13:28:04.591009218 +0000
 @@ -1013,7 +1013,7 @@
              }
          },
@@ -678,7 +708,7 @@
                  )
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/TagEditorFragment.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/TagEditorFragment.kt	2026-12-11 10:59:23.909060923 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/TagEditorFragment.kt	2026-12-11 13:28:04.591341530 +0000
 @@ -169,7 +169,7 @@
              )
          },
@@ -699,7 +729,7 @@
                          val future = Glide.with(context)
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/explore/AccountScreen.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/AccountScreen.kt	2026-12-11 05:24:19.547381996 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/AccountScreen.kt	2026-12-11 13:28:04.591617155 +0000
 @@ -97,7 +97,11 @@
                          Icon(Icons.AutoMirrored.Filled.ArrowBack, "Back")
                      }
@@ -715,7 +745,7 @@
      ) { padding ->
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreComponents.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreComponents.kt	2026-12-11 10:19:48.073632859 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreComponents.kt	2026-12-11 13:28:04.591851977 +0000
 @@ -1126,7 +1126,7 @@
  ) {
      Row(
@@ -727,7 +757,7 @@
                      while (true) {
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreScreen.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreScreen.kt	2026-12-11 03:00:41.156076964 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/explore/ExploreScreen.kt	2026-12-11 13:28:04.591919994 +0000
 @@ -406,7 +406,7 @@
          label = "GradientFadeIn"
      )
@@ -739,7 +769,7 @@
                  .fillMaxWidth()
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/library/HistoryScreen.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/library/HistoryScreen.kt	2026-12-11 05:24:19.547269532 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/library/HistoryScreen.kt	2026-12-11 13:28:04.592079947 +0000
 @@ -65,7 +65,7 @@
                      }
                  },
@@ -751,7 +781,7 @@
              )
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.kt	2026-12-11 03:00:41.157190381 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.kt	2026-12-11 13:28:04.592224151 +0000
 @@ -272,7 +272,7 @@
  
      Scaffold(
@@ -763,7 +793,7 @@
              modifier = Modifier
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt	2026-12-11 10:59:23.909777545 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt	2026-12-11 13:28:04.715037944 +0000
 @@ -24,6 +24,7 @@
  import androidx.compose.ui.unit.dp
  import androidx.core.net.toUri
@@ -805,10 +835,20 @@
                  SongItem.enhanceThumbnailUrl(rawUri.toString())
              } else if (!videoId.isNullOrEmpty()) {
                  "https://img.youtube.com/vi/$videoId/hqdefault.jpg"
+@@ -102,7 +116,8 @@
+                             }
+                         },
+                         modifier = Modifier.fillMaxSize(),
+-                        contentScale = ContentScale.Crop
++                        // MOD: custom art keeps its full shape (transparent PNGs are not cropped)
++                        contentScale = if (customArtFile != null) ContentScale.Fit else ContentScale.Crop
+                     )
+                 } else {
+                     Box(
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt	2026-12-11 10:59:23.910037820 +0000
-@@ -318,16 +318,25 @@
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt	2026-12-11 13:28:04.718476318 +0000
+@@ -318,15 +318,26 @@
          }
      }
  
@@ -831,12 +871,12 @@
          val configuration = LocalConfiguration.current
          val screenWidth = configuration.screenWidthDp.dp
          val screenHeight = configuration.screenHeightDp.dp
--        val albumArtSize = screenWidth * 0.9f
-+        val albumArtSize = screenWidth * com.codetrio.spatialflow.ui.theme.rememberArtSizeFraction()
++        // MOD: layout slot is fixed (90% of width) so the buttons never move when the art size changes.
++        // The art itself is drawn at the chosen size, centred in this slot (see PlayerBottomSheetCompose).
+         val albumArtSize = screenWidth * 0.9f
  
          val density = androidx.compose.ui.platform.LocalDensity.current
-         val statusBarTopDp = with(density) { androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(this).toDp() }
-@@ -591,12 +600,12 @@
+@@ -591,12 +602,12 @@
                                  Modifier
                                      .animateWidth(interactionSource)
                                      .weight(1f)
@@ -851,7 +891,7 @@
                                  contentColor = contentColor
                              ),
                              contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-@@ -608,7 +617,7 @@
+@@ -608,7 +619,7 @@
                                  Icon(
                                      painter = painterResource(id = R.drawable.ic_skip_previous),
                                      contentDescription = "Previous Song",
@@ -860,7 +900,7 @@
                                  )
                              }
                          }
-@@ -633,12 +642,12 @@
+@@ -633,12 +644,12 @@
                                  Modifier
                                      .animateWidth(interactionSource)
                                      .weight(1.2f)
@@ -875,7 +915,7 @@
                                  contentColor = if (isDark) Color(0xFF1C1B1F) else Color.White
                              ),
                              contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-@@ -650,7 +659,7 @@
+@@ -650,7 +661,7 @@
                                  Icon(
                                      painter = painterResource(id = if (uiState.isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
                                      contentDescription = if (uiState.isPlaying) "Pause" else "Play",
@@ -884,7 +924,7 @@
                                  )
                              }
                          }
-@@ -675,12 +684,12 @@
+@@ -675,12 +686,12 @@
                                  Modifier
                                      .animateWidth(interactionSource)
                                      .weight(1f)
@@ -899,7 +939,7 @@
                                  contentColor = contentColor
                              ),
                              contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-@@ -692,7 +701,7 @@
+@@ -692,7 +703,7 @@
                                  Icon(
                                      painter = painterResource(id = R.drawable.ic_skip_next),
                                      contentDescription = "Next Song",
@@ -910,8 +950,8 @@
                          }
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt	1970-01-01 00:00:00.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt	2026-12-11 10:59:23.869229010 +0000
-@@ -0,0 +1,143 @@
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt	2026-12-11 13:28:04.719116912 +0000
+@@ -0,0 +1,156 @@
 +package com.codetrio.spatialflow.ui.theme
 +
 +import android.content.Context
@@ -951,30 +991,38 @@
 +    return size.coerceIn(0.5f, 0.95f)
 +}
 +
++/** True when the user's own custom image is the active album art. */
++@Composable
++fun rememberCustomArtActive(): Boolean {
++    val ctx = LocalContext.current
++    val prefs = remember(ctx) { artPrefs(ctx) }
++    val mode by prefs.observeKey(ArtOverride.KEY_MODE, "default")
++    val file by prefs.observeKey(ArtOverride.KEY_CUSTOM_FILE, "")
++    return mode == "custom" && file.isNotEmpty()
++}
++
 +object AlbumArtStore {
 +    private const val MAX_EDGE = 1200
 +
 +    fun import(ctx: Context, uri: Uri): Boolean = try {
 +        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
 +        ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
-+        val isPngMime = ctx.contentResolver.getType(uri)?.equals("image/png", ignoreCase = true) == true
 +        var sample = 1
 +        while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= MAX_EDGE) sample *= 2
-+        val opts = BitmapFactory.Options().apply {
-+            inSampleSize = sample
-+            inPreferredConfig = Bitmap.Config.ARGB_8888
-+        }
++        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
 +        val bmp = ctx.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, opts) }
 +        if (bmp == null) false else {
 +            val prefs = artPrefs(ctx)
 +            val old = prefs.getString(ArtOverride.KEY_CUSTOM_FILE, "") ?: ""
-+            val keepPng = isPngMime || bmp.hasAlpha()
-+            val ext = if (keepPng) "png" else "jpg"
-+            val format = if (keepPng) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG
-+            val quality = if (keepPng) 100 else 90
++            // MOD: keep transparency. Images with alpha are saved as PNG; everything else stays JPEG.
++            val keepAlpha = bmp.hasAlpha()
++            val ext = if (keepAlpha) "png" else "jpg"
 +            // Unique file name so the image cache never shows a stale picture
 +            val name = "custom_art_${System.currentTimeMillis()}.$ext"
-+            File(ctx.filesDir, name).outputStream().use { bmp.compress(format, quality, it) }
++            File(ctx.filesDir, name).outputStream().use {
++                if (keepAlpha) bmp.compress(Bitmap.CompressFormat.PNG, 100, it)
++                else bmp.compress(Bitmap.CompressFormat.JPEG, 90, it)
++            }
 +            bmp.recycle()
 +            if (old.isNotEmpty()) File(ctx.filesDir, old).delete()
 +            prefs.edit {
@@ -1062,7 +1110,7 @@
 +}
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomBackground.kt	1970-01-01 00:00:00.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomBackground.kt	2026-12-11 03:00:52.469827726 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomBackground.kt	2026-12-11 13:28:04.719443459 +0000
 @@ -0,0 +1,184 @@
 +package com.codetrio.spatialflow.ui.theme
 +
@@ -1250,7 +1298,7 @@
 +}
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt	1970-01-01 00:00:00.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt	2026-12-11 10:19:41.141604089 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt	2026-12-11 13:28:04.719489376 +0000
 @@ -0,0 +1,268 @@
 +package com.codetrio.spatialflow.ui.theme
 +
@@ -1522,7 +1570,7 @@
 +}
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt	2026-12-11 05:24:19.544969154 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt	2026-12-11 13:28:04.719588501 +0000
 @@ -243,6 +243,12 @@
          }
      }
@@ -1547,7 +1595,7 @@
          content = content
 
 --- a/app/src/main/java/com/codetrio/spatialflow/util/ArtOverride.kt	1970-01-01 00:00:00.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/util/ArtOverride.kt	2026-12-11 10:59:23.867870721 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/util/ArtOverride.kt	2026-12-11 13:28:04.923681242 +0000
 @@ -0,0 +1,45 @@
 +package com.codetrio.spatialflow.util
 +
@@ -1596,7 +1644,7 @@
 +}
 
 --- a/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedViewModel.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedViewModel.kt	2026-12-11 10:59:23.908286156 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedViewModel.kt	2026-12-11 13:28:04.925014997 +0000
 @@ -949,7 +949,7 @@
      }
  
@@ -1625,7 +1673,7 @@
 -toolchainVersion=21
 
 --- a/gradle.properties	2026-12-01 14:14:50.000000000 +0000
-+++ b/gradle.properties	2026-12-11 03:31:21.705793011 +0000
++++ b/gradle.properties	2026-12-11 13:28:04.938686241 +0000
 @@ -6,11 +6,11 @@
  # http://www.gradle.org/docs/current/userguide/build_environment.html
  # Specifies the JVM arguments used for the daemon process.
@@ -1656,7 +1704,7 @@
 +org.gradle.vfs.watch=false
 
 --- a/settings.gradle	2026-12-01 14:14:50.000000000 +0000
-+++ b/settings.gradle	2026-12-11 03:15:46.155868109 +0000
++++ b/settings.gradle	2026-12-11 13:28:04.938971679 +0000
 @@ -13,10 +13,6 @@
          maven { url 'https://jitpack.io' }  // (Optional here but safe)
      }
