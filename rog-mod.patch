@@ -1,7 +1,7 @@
 
 --- a/ROG_MOD_NOTES.md	1970-01-01 00:00:00.000000000 +0000
-+++ b/ROG_MOD_NOTES.md	2026-12-11 05:24:19.550205435 +0000
-@@ -0,0 +1,26 @@
++++ b/ROG_MOD_NOTES.md	2026-12-11 08:25:24.820045031 +0000
+@@ -0,0 +1,27 @@
 +# SpatialFlow – ROG Phone 1 fork notes
 +Changes:
 +- Release builds are always signed (debug key fallback) – unsigned APKs cannot be installed.
@@ -28,6 +28,7 @@
 +## Feature: custom colours and button size
 +Settings > Appearance > Colors & buttons: accent, Library, header, nav bar, player buttons (hue/saturation/brightness/opacity), plus button size 70-150%.
 +Files: ui/theme/CustomColors.kt (new); hooks in Theme.kt, MainActivity, FullPlayer, Settings/History/Account top bars.
++Tiles colour: Explore + Effects tiles (TilesColorScope).
 
 --- a/app/build.gradle	2026-12-01 14:14:50.000000000 +0000
 +++ b/app/build.gradle	2026-12-11 02:49:28.880402039 +0000
@@ -84,7 +85,7 @@
  
 
 --- a/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-01 14:14:50.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-11 05:24:19.545539421 +0000
++++ b/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt	2026-12-11 08:25:24.817006761 +0000
 @@ -229,7 +229,8 @@
                          }
  
@@ -112,22 +113,37 @@
                          Box(
                              modifier = Modifier
                                  .fillMaxSize()
-@@ -426,6 +428,7 @@
+@@ -411,6 +413,7 @@
                                      )
+                                 }
+                                 composable("explore") {
++                                    com.codetrio.spatialflow.ui.theme.TilesColorScope {
+                                     ExploreScreen(
+                                         viewModel = exploreViewModel,
+                                         playerSharedViewModel = playerViewModel,
+@@ -424,8 +427,10 @@
+                                             }
+                                         }
+                                     )
++                                    }
                                  }
                                  composable("library") {
 +                                    com.codetrio.spatialflow.ui.theme.LibraryColorScope {
                                      LibraryScreen(
                                          viewModel = playerViewModel,
                                          onEditSong = { song ->
-@@ -442,6 +445,7 @@
+@@ -442,9 +447,10 @@
                                              }
                                          }
                                      )
 +                                    }
                                  }
                                  composable("effects") {
-                                     EffectsScreenEntryPoint(viewmodel = playerViewModel)
+-                                    EffectsScreenEntryPoint(viewmodel = playerViewModel)
++                                    com.codetrio.spatialflow.ui.theme.TilesColorScope { EffectsScreenEntryPoint(viewmodel = playerViewModel) }
+                                 }
+                                 composable("settings") {
+                                     SettingsScreenContent(
 
 --- a/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt	2026-12-01 14:14:50.000000000 +0000
 +++ b/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt	2026-12-11 02:49:28.880485334 +0000
@@ -537,8 +553,8 @@
 +}
 
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt	1970-01-01 00:00:00.000000000 +0000
-+++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt	2026-12-11 05:24:19.520361878 +0000
-@@ -0,0 +1,253 @@
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomColors.kt	2026-12-11 08:25:24.816518028 +0000
+@@ -0,0 +1,264 @@
 +package com.codetrio.spatialflow.ui.theme
 +
 +import android.content.Context
@@ -587,6 +603,7 @@
 +object CustomColors {
 +    const val KEY_ACCENT = "cc_accent"
 +    const val KEY_LIBRARY = "cc_library"
++    const val KEY_TILES = "cc_tiles"
 +    const val KEY_HEADER = "cc_header"
 +    const val KEY_NAV = "cc_nav"
 +    const val KEY_BUTTONS = "cc_buttons"
@@ -635,10 +652,17 @@
 +}
 +
 +/** Wrap the Library screen so its cards/surfaces use the user's Library colour. */
++@Composable
++fun LibraryColorScope(content: @Composable () -> Unit) = SurfaceColorScope(CustomColors.KEY_LIBRARY, content)
++
++/** Wrap Explore / Effects so their tiles use the user's Tiles colour. */
++@Composable
++fun TilesColorScope(content: @Composable () -> Unit) = SurfaceColorScope(CustomColors.KEY_TILES, content)
++
 +@OptIn(ExperimentalMaterial3ExpressiveApi::class)
 +@Composable
-+fun LibraryColorScope(content: @Composable () -> Unit) {
-+    val c = rememberCustomColor(CustomColors.KEY_LIBRARY)
++private fun SurfaceColorScope(key: String, content: @Composable () -> Unit) {
++    val c = rememberCustomColor(key)
 +    if (c == null) {
 +        content()
 +        return
@@ -646,6 +670,7 @@
 +    val cs = MaterialTheme.colorScheme
 +    MaterialExpressiveTheme(
 +        colorScheme = cs.copy(
++            surfaceContainerLow = c,
 +            surfaceContainer = c,
 +            surfaceContainerHigh = c,
 +            surfaceContainerHighest = c,
@@ -667,6 +692,7 @@
 +    Column(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 12.dp)) {
 +        ColorRow("Accent color", "Buttons, sliders, highlights", CustomColors.KEY_ACCENT)
 +        ColorRow("Library", "Cards and lists in Library", CustomColors.KEY_LIBRARY)
++        ColorRow("Tiles", "Explore and Effects tiles", CustomColors.KEY_TILES)
 +        ColorRow("Header", "Top bars", CustomColors.KEY_HEADER)
 +        ColorRow("Navigation bar", "Bottom bar", CustomColors.KEY_NAV)
 +        ColorRow("Player buttons", "Play, previous, next", CustomColors.KEY_BUTTONS)
@@ -685,6 +711,7 @@
 +            prefs.edit {
 +                putString(CustomColors.KEY_ACCENT, "")
 +                putString(CustomColors.KEY_LIBRARY, "")
++                putString(CustomColors.KEY_TILES, "")
 +                putString(CustomColors.KEY_HEADER, "")
 +                putString(CustomColors.KEY_NAV, "")
 +                putString(CustomColors.KEY_BUTTONS, "")
