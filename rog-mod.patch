@@ -963,7 +963,7 @@ index 623d10e..460f362 100644
                  )
              }
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt
-index 635b8df..fd8d07c 100644
+index 635b8df..37dbcd0 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt
 @@ -472,6 +472,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
@@ -1037,12 +1037,14 @@ index 635b8df..fd8d07c 100644
          }
      }
  }
-@@ -1858,6 +1883,9 @@ private fun PlaybackScreen(
+@@ -1857,7 +1882,10 @@ private fun PlaybackScreen(
+ 
              SettingsHeader("Streaming Quality")
              SettingsGroupCard(listOf(
-                 { AudioQualityRow(audioQuality, onAudioQualityChange) }
-+                { FontPickerRow() } // MOD
-+                { VisualizerRow() } // MOD
+-                { AudioQualityRow(audioQuality, onAudioQualityChange) }
++                { AudioQualityRow(audioQuality, onAudioQualityChange) },
++                { FontPickerRow() }, // MOD
++                { VisualizerRow() }, // MOD
 +                { LibraryRowStyleRow() } // MOD
              ))
              
