@@ -1,9 +1,9 @@
 diff --git a/ROG_MOD_NOTES.md b/ROG_MOD_NOTES.md
 new file mode 100644
-index 0000000..a1ae541
+index 0000000..c3c77ec
 --- /dev/null
 +++ b/ROG_MOD_NOTES.md
-@@ -0,0 +1,73 @@
+@@ -0,0 +1,87 @@
 +# SpatialFlow – ROG Phone 1 fork notes
 +Changes:
 +- Release builds are always signed (debug key fallback) – unsigned APKs cannot be installed.
@@ -77,6 +77,20 @@ index 0000000..a1ae541
 +res/drawable-nodpi/ic_play_custom.png, ic_pause_custom.png, ic_previous_custom.png, ic_next_custom.png (128px, full colour).
 +Used in the full player, mini player and song-actions sheet. They are full-colour, so no tint is applied.
 +The widget still uses the original vector icons (RemoteViews would show the 128px PNGs at full size).
++
++## Custom app font
++Settings > App font: Default, Sans, Serif, Mono, Cursive, or an imported .ttf/.otf file ("Import font…").
++The choice is saved in AppSettings. The imported file is copied to app storage, so it is not included in Backup & Restore; re-import it after restoring to a new phone.
++Applies to all text through the theme typography and the song actions sheet. Synced lyrics keep Google Sans Flex (non-rounded), because they use a different setting for layout.
++
++## Hold to seek (previous / next)
++Press and hold Previous to rewind, or Next to fast-forward. After 400 ms it seeks 3 s every 300 ms until released. A short tap still skips the song.
++
++## Audio visualizer
++Settings > Audio visualizer (off by default). Bars above the transport buttons on the full player. A pass-through audio processor (VisualizerProcessor) measures loudness after the EQ; no measuring happens while it is off.
++
++## Library row colour and transparency
++Settings > Library row colour: preset colours and a transparency slider for song rows and the Albums / Artists / Folders / Recap tiles. The playing row keeps its highlight colour.
 diff --git a/app/build.gradle b/app/build.gradle
 index 4e8c953..6cae619 100644
 --- a/app/build.gradle
@@ -237,18 +251,21 @@ index 00e9d09..9e34520 100644
              Log.d(TAG, "Update check skipped (checked recently)")
              return
 diff --git a/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt b/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt
-index b42392b..d6a91f7 100644
+index b42392b..b710faa 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/SpatialFlowApplication.kt
-@@ -57,6 +57,7 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
+@@ -57,6 +57,10 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
      override fun onCreate() {
          super.onCreate()
          instance = this
 +        com.codetrio.spatialflow.util.ArtOverride.init(this) // MOD
++        com.codetrio.spatialflow.ui.theme.AppFont.init(this) // MOD: saved app font
++        com.codetrio.spatialflow.service.VisualizerLevels.init(this) // MOD: visualizer on/off
++        com.codetrio.spatialflow.ui.library.LibraryRowStyle.init(this) // MOD: library row colour
          
          // Proactive Initialization: Connect localized persistence cache to high-speed networking engine
          InnerTubeClient.initialize(this)
-@@ -66,7 +67,7 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
+@@ -66,7 +70,7 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
              try {
                  com.arthenica.ffmpegkit.FFmpegKitConfig.ignoreSignal(com.arthenica.ffmpegkit.Signal.SIGXCPU)
                  com.arthenica.ffmpegkit.FFmpegKit.executeAsync("-version") { }
@@ -257,7 +274,7 @@ index b42392b..d6a91f7 100644
              }
          }.start()
          
-@@ -88,7 +89,7 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
+@@ -88,7 +92,7 @@ class SpatialFlowApplication : Application(), ImageLoaderFactory {
          }
  
          // Background Warm-up: Initialize NewPipe, OkHttp, and TLS to YouTube CDN
@@ -370,7 +387,7 @@ index a8d8516..3c250c8 100644
          if (albumId > 0) {
              return "content://media/external/audio/albumart/$albumId".toUri()
 diff --git a/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt b/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt
-index bdc9365..f5eb7c1 100644
+index bdc9365..d44272d 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt
 @@ -153,6 +153,8 @@ class AudioPlaybackService : MediaSessionService() {
@@ -382,7 +399,7 @@ index bdc9365..f5eb7c1 100644
      private var nextProcessor: StereoBalanceProcessor? = null
  
      private var crossfadeDurationMs = 0
-@@ -419,10 +421,15 @@ class AudioPlaybackService : MediaSessionService() {
+@@ -419,10 +421,16 @@ class AudioPlaybackService : MediaSessionService() {
                  enableDecoderFallback: Boolean, audioSink: androidx.media3.exoplayer.audio.AudioSink, eventHandler: Handler,
                  eventListener: androidx.media3.exoplayer.audio.AudioRendererEventListener, out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
              ) {
@@ -395,11 +412,12 @@ index bdc9365..f5eb7c1 100644
                          androidx.media3.common.audio.SonicAudioProcessor(),
 -                        processor
 +                        processor,
-+                        graphicEq
++                        graphicEq,
++                        VisualizerProcessor() // MOD: visualizer tap (pass-through)
                      )).build()
                  super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback, customAudioSink, eventHandler, eventListener, out)
              }
-@@ -1694,8 +1701,28 @@ class AudioPlaybackService : MediaSessionService() {
+@@ -1694,8 +1702,28 @@ class AudioPlaybackService : MediaSessionService() {
          audioFocusEnabled = prefs.getBoolean(KEY_AUDIO_FOCUS, true)
      }
  
@@ -600,6 +618,102 @@ index 0000000..ae1d1c6
 +        applied = null
 +    }
 +}
+diff --git a/app/src/main/java/com/codetrio/spatialflow/service/VisualizerProcessor.kt b/app/src/main/java/com/codetrio/spatialflow/service/VisualizerProcessor.kt
+new file mode 100644
+index 0000000..433955e
+--- /dev/null
++++ b/app/src/main/java/com/codetrio/spatialflow/service/VisualizerProcessor.kt
+@@ -0,0 +1,90 @@
++package com.codetrio.spatialflow.service
++
++import android.content.Context
++import androidx.media3.common.C
++import androidx.media3.common.audio.AudioProcessor
++import androidx.media3.common.audio.BaseAudioProcessor
++import kotlinx.coroutines.flow.MutableStateFlow
++import kotlinx.coroutines.flow.StateFlow
++import kotlinx.coroutines.flow.asStateFlow
++import java.nio.ByteBuffer
++import kotlin.math.sqrt
++
++/** MOD: recent loudness levels for the audio visualizer, updated about 30 times a second. */
++object VisualizerLevels {
++    const val SIZE = 24
++    private const val PREFS = "AppSettings"
++    private const val KEY = "visualizer_enabled"
++
++    @Volatile
++    var enabled: Boolean = false
++        private set
++
++    private val _levels = MutableStateFlow(List(SIZE) { 0f })
++    val levels: StateFlow<List<Float>> = _levels.asStateFlow()
++
++    fun init(context: Context) {
++        enabled = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false)
++    }
++
++    fun setEnabled(context: Context, on: Boolean) {
++        enabled = on
++        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply()
++        if (!on) _levels.value = List(SIZE) { 0f }
++    }
++
++    internal fun push(level: Float) {
++        _levels.value = _levels.value.drop(1) + level.coerceIn(0f, 1f)
++    }
++}
++
++/**
++ * MOD: passes audio through unchanged and measures its loudness for the visualizer.
++ * Does no measuring while the visualizer is off.
++ */
++class VisualizerProcessor : BaseAudioProcessor() {
++    private var is16 = false
++    private var accSq = 0.0
++    private var accCount = 0
++    private var lastPushNs = 0L
++
++    override fun onConfigure(inputAudioFormat: AudioProcessor.AudioFormat): AudioProcessor.AudioFormat {
++        return when (inputAudioFormat.encoding) {
++            C.ENCODING_PCM_16BIT -> { is16 = true; inputAudioFormat }
++            C.ENCODING_PCM_FLOAT -> { is16 = false; inputAudioFormat }
++            else -> AudioProcessor.AudioFormat.NOT_SET
++        }
++    }
++
++    override fun queueInput(inputBuffer: ByteBuffer) {
++        val remaining = inputBuffer.remaining()
++        if (remaining == 0) return
++        val start = inputBuffer.position()
++        val out = replaceOutputBuffer(remaining)
++        out.put(inputBuffer)
++        out.flip()
++
++        if (!VisualizerLevels.enabled) return
++        val bytesPerSample = if (is16) 2 else 4
++        val end = start + remaining - (remaining % bytesPerSample)
++        var i = start
++        while (i < end) {
++            val x = if (is16) inputBuffer.getShort(i) / 32768.0 else inputBuffer.getFloat(i).toDouble()
++            accSq += x * x
++            accCount++
++            i += bytesPerSample
++        }
++        val now = System.nanoTime()
++        if (accCount > 0 && now - lastPushNs >= 33_000_000L) {
++            VisualizerLevels.push(sqrt(accSq / accCount).toFloat() * 3f)
++            accSq = 0.0
++            accCount = 0
++            lastPushNs = now
++        }
++    }
++
++    override fun onReset() {
++        accSq = 0.0
++        accCount = 0
++    }
++}
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt b/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt
 index fb151a0..9ddc386 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/EffectsScreen.kt
@@ -791,7 +905,7 @@ index 0000000..1798c55
 +    }
 +}
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt b/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt
-index 623d10e..dc72fe2 100644
+index 623d10e..460f362 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt
 @@ -1105,7 +1105,7 @@ fun PlayerBottomSheetCompose(
@@ -803,23 +917,35 @@ index 623d10e..dc72fe2 100644
                      val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
  
                      Box(
-@@ -1384,9 +1384,8 @@ private fun MiniPlayerContentInternal(
+@@ -1128,7 +1128,8 @@ fun PlayerBottomSheetCompose(
+ 
+                                 val yStartPx = 16.dp.toPx()
+                                 val minTopOffsetDp = with(density) { statusBarTopPx.toDp() } + 68.dp // Removed 16.dp extra gap
+-                                val topOffsetDp = ((containerHeight - albumArtSizeDp) / 2f - 220.dp).coerceAtLeast(minTopOffsetDp)
++                                // MOD: same MAX-size anchor as FullPlayer, so the art lands where the layout expects
++                                val topOffsetDp = ((containerHeight - (screenWidth * com.codetrio.spatialflow.ui.theme.MAX_ART_SIZE_FRACTION).dp) / 2f - 220.dp).coerceAtLeast(minTopOffsetDp)
+                                 val yEndPx = with(density) { topOffsetDp.toPx() }
+ 
+                                 val normalX = androidx.compose.ui.util.lerp(xStartPx, xEndPx, t)
+@@ -1384,9 +1385,9 @@ private fun MiniPlayerContentInternal(
          Row(verticalAlignment = Alignment.CenterVertically) {
              IconButton(onClick = { viewModel.playPreviousSong() }) {
                  Icon(
 -                    painter = painterResource(R.drawable.ic_skip_previous),
 +                    painter = painterResource(R.drawable.ic_previous_custom), // MOD: full-colour icon, no tint
++                    tint = androidx.compose.ui.graphics.Color.Unspecified, // MOD: keep the PNG's own colours
                      contentDescription = "Previous",
 -                    tint = contentColor,
                      modifier = Modifier.size(24.dp)
                  )
              }
-@@ -1400,18 +1399,16 @@ private fun MiniPlayerContentInternal(
+@@ -1400,18 +1401,18 @@ private fun MiniPlayerContentInternal(
                      .background(playBgColor, CircleShape)
              ) {
                  Icon(
 -                    painter = painterResource(if (isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
 +                    painter = painterResource(if (isPlaying) R.drawable.ic_pause_custom else R.drawable.ic_play_custom), // MOD: full-colour icons, no tint
++                    tint = androidx.compose.ui.graphics.Color.Unspecified, // MOD: keep the PNG's own colours
                      contentDescription = "Play/Pause",
 -                    tint = contentColor,
                      modifier = Modifier.size(20.dp)
@@ -830,13 +956,14 @@ index 623d10e..dc72fe2 100644
                  Icon(
 -                    painter = painterResource(R.drawable.ic_skip_next),
 +                    painter = painterResource(R.drawable.ic_next_custom), // MOD: full-colour icon, no tint
++                    tint = androidx.compose.ui.graphics.Color.Unspecified, // MOD: keep the PNG's own colours
                      contentDescription = "Next",
 -                    tint = contentColor,
                      modifier = Modifier.size(24.dp)
                  )
              }
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt
-index 635b8df..17b75e5 100644
+index 635b8df..fd8d07c 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt
 @@ -472,6 +472,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
@@ -910,7 +1037,17 @@ index 635b8df..17b75e5 100644
          }
      }
  }
-@@ -2108,7 +2133,7 @@ private fun WhatsNewScreen(navController: androidx.navigation.NavController) {
+@@ -1858,6 +1883,9 @@ private fun PlaybackScreen(
+             SettingsHeader("Streaming Quality")
+             SettingsGroupCard(listOf(
+                 { AudioQualityRow(audioQuality, onAudioQualityChange) }
++                { FontPickerRow() } // MOD
++                { VisualizerRow() } // MOD
++                { LibraryRowStyleRow() } // MOD
+             ))
+             
+             SettingsHeader("Audio Focus")
+@@ -2108,7 +2136,7 @@ private fun WhatsNewScreen(navController: androidx.navigation.NavController) {
                  },
                  scrollBehavior = scrollBehavior,
                  colors = TopAppBarDefaults.largeTopAppBarColors(
@@ -919,21 +1056,322 @@ index 635b8df..17b75e5 100644
                      scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                      titleContentColor = MaterialTheme.colorScheme.primary
                  )
+@@ -3181,3 +3209,173 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
+         }
+     }
+ }
++
++// MOD: app font picker. Built-in fonts plus an imported .ttf/.otf file.
++@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
++@Composable
++private fun FontPickerRow() {
++    val context = LocalContext.current
++    val choice = com.codetrio.spatialflow.ui.theme.AppFont.choice
++    val customName = com.codetrio.spatialflow.ui.theme.AppFont.customName
++
++    val importLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
++        contract = ActivityResultContracts.OpenDocument()
++    ) { uri ->
++        uri?.let {
++            val name = com.codetrio.spatialflow.ui.theme.AppFont.displayName(context, it)
++            val ok = com.codetrio.spatialflow.ui.theme.AppFont.importCustom(context, it, name)
++            (context as? MainActivity)?.showSnackbar(
++                if (ok) "Font imported: $name" else "Pick a .ttf or .otf font file",
++                0
++            )
++        }
++    }
++
++    val options = buildList {
++        add("default" to "Default")
++        add("sans" to "Sans")
++        add("serif" to "Serif")
++        add("mono" to "Mono")
++        add("cursive" to "Cursive")
++        if (customName != null) add("custom" to customName)
++    }
++
++    ListItem(
++        headlineContent = {
++            Column {
++                Text(
++                    text = "App font",
++                    style = MaterialTheme.typography.bodyLarge
++                )
++                Text(
++                    text = "Applies to all text in the app",
++                    style = MaterialTheme.typography.bodyMedium,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant
++                )
++                Spacer(modifier = Modifier.height(12.dp))
++                androidx.compose.foundation.layout.FlowRow(
++                    horizontalArrangement = Arrangement.spacedBy(8.dp),
++                    verticalArrangement = Arrangement.spacedBy(8.dp)
++                ) {
++                    options.forEach { (key, label) ->
++                        val isSelected = key == choice
++                        Surface(
++                            shape = RoundedCornerShape(50),
++                            color = if (isSelected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
++                            contentColor = if (isSelected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
++                            onClick = { com.codetrio.spatialflow.ui.theme.AppFont.select(context, key) }
++                        ) {
++                            Text(
++                                text = label,
++                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
++                                style = MaterialTheme.typography.labelLarge
++                            )
++                        }
++                    }
++                    Surface(
++                        shape = RoundedCornerShape(50),
++                        color = MaterialTheme.colorScheme.surfaceVariant,
++                        contentColor = MaterialTheme.colorScheme.onSurfaceVariant,
++                        onClick = { importLauncher.launch(arrayOf("*/*")) }
++                    ) {
++                        Text(
++                            text = "Import font…",
++                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
++                            style = MaterialTheme.typography.labelLarge
++                        )
++                    }
++                }
++            }
++        },
++        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
++    )
++}
++
++// MOD: audio visualizer on/off
++@Composable
++private fun VisualizerRow() {
++    val context = LocalContext.current
++    var on by remember { mutableStateOf(com.codetrio.spatialflow.service.VisualizerLevels.enabled) }
++    ListItem(
++        headlineContent = {
++            Text(text = "Audio visualizer", style = MaterialTheme.typography.bodyLarge)
++        },
++        supportingContent = {
++            Text(
++                text = "Animated bars on the full player. Uses a little extra battery.",
++                style = MaterialTheme.typography.bodyMedium,
++                color = MaterialTheme.colorScheme.onSurfaceVariant
++            )
++        },
++        trailingContent = {
++            Switch(
++                checked = on,
++                onCheckedChange = {
++                    on = it
++                    com.codetrio.spatialflow.service.VisualizerLevels.setEnabled(context, it)
++                }
++            )
++        },
++        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
++    )
++}
++
++// MOD: library row colour and transparency
++@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
++@Composable
++private fun LibraryRowStyleRow() {
++    val context = LocalContext.current
++    val current = com.codetrio.spatialflow.ui.library.LibraryRowStyle.argb
++    val alpha = com.codetrio.spatialflow.ui.library.LibraryRowStyle.alpha
++    val presets = listOf(
++        "Theme" to null,
++        "Black" to 0xFF000000.toInt(),
++        "Dark grey" to 0xFF1E1E1E.toInt(),
++        "Navy" to 0xFF1B2A41.toInt(),
++        "Plum" to 0xFF3D2B56.toInt()
++    )
++    ListItem(
++        headlineContent = {
++            Column {
++                Text(text = "Library row colour", style = MaterialTheme.typography.bodyLarge)
++                Text(
++                    text = "Colour and transparency of song rows and tiles in the library",
++                    style = MaterialTheme.typography.bodyMedium,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant
++                )
++                Spacer(modifier = Modifier.height(12.dp))
++                androidx.compose.foundation.layout.FlowRow(
++                    horizontalArrangement = Arrangement.spacedBy(8.dp),
++                    verticalArrangement = Arrangement.spacedBy(8.dp)
++                ) {
++                    presets.forEach { (label, value) ->
++                        val selected = current == value
++                        Surface(
++                            shape = RoundedCornerShape(50),
++                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
++                            contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
++                            onClick = { com.codetrio.spatialflow.ui.library.LibraryRowStyle.setColor(context, value) }
++                        ) {
++                            Text(
++                                text = label,
++                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
++                                style = MaterialTheme.typography.labelLarge
++                            )
++                        }
++                    }
++                }
++                Spacer(modifier = Modifier.height(8.dp))
++                Text(
++                    text = "Transparency: ${(alpha * 100).toInt()}%",
++                    style = MaterialTheme.typography.labelLarge
++                )
++                androidx.compose.material3.Slider(
++                    value = alpha,
++                    onValueChange = { com.codetrio.spatialflow.ui.library.LibraryRowStyle.setAlpha(context, it) },
++                    valueRange = 0.2f..1f
++                )
++            }
++        },
++        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
++    )
++}
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/SongActionsBottomSheet.kt b/app/src/main/java/com/codetrio/spatialflow/ui/SongActionsBottomSheet.kt
-index 77ea1ce..1412c38 100644
+index 77ea1ce..ec3da91 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/SongActionsBottomSheet.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/SongActionsBottomSheet.kt
-@@ -874,9 +874,8 @@ fun ActionButtonRow2(
+@@ -403,7 +403,7 @@ fun DestructiveActionRow(
+         ) {
+             Icon(Icons.Default.PlaylistAdd, null, tint = MaterialTheme.colorScheme.onSecondaryContainer)
+             Spacer(Modifier.width(8.dp))
+-            Text("Add to Playlist", style = MaterialTheme.typography.labelLarge, fontFamily = GoogleSansFlex, color = MaterialTheme.colorScheme.onSecondaryContainer)
++            Text("Add to Playlist", style = MaterialTheme.typography.labelLarge, fontFamily = com.codetrio.spatialflow.ui.theme.AppFont.family, color = MaterialTheme.colorScheme.onSecondaryContainer)
+         }
+ 
+         // Delete Button
+@@ -422,7 +422,7 @@ fun DestructiveActionRow(
+         ) {
+             Icon(Icons.Filled.DeleteOutline, null, tint = MaterialTheme.colorScheme.onErrorContainer)
+             Spacer(Modifier.width(8.dp))
+-            Text("Delete", style = MaterialTheme.typography.labelLarge, fontFamily = GoogleSansFlex, color = MaterialTheme.colorScheme.onErrorContainer)
++            Text("Delete", style = MaterialTheme.typography.labelLarge, fontFamily = com.codetrio.spatialflow.ui.theme.AppFont.family, color = MaterialTheme.colorScheme.onErrorContainer)
+         }
+     }
+ }
+@@ -593,7 +593,7 @@ fun HeaderSection(
+                 Text(
+                     song?.title ?: "Unknown",
+                     style = MaterialTheme.typography.headlineSmall,
+-                    fontFamily = GoogleSansFlex,
++                    fontFamily = com.codetrio.spatialflow.ui.theme.AppFont.family,
+                     fontWeight = FontWeight.ExtraBold,
+                     maxLines = 1,
+                     overflow = TextOverflow.Ellipsis
+@@ -601,7 +601,7 @@ fun HeaderSection(
+                 Text(
+                     song?.artist ?: "Unknown Artist",
+                     style = MaterialTheme.typography.bodyMedium,
+-                    fontFamily = GoogleSansFlex,
++                    fontFamily = com.codetrio.spatialflow.ui.theme.AppFont.family,
+                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                 )
+             }
+@@ -657,7 +657,7 @@ fun HeaderSection(
+             Text(
+                 song?.title ?: "Unknown",
+                 style = MaterialTheme.typography.titleMedium,
+-                fontFamily = GoogleSansFlex,
++                fontFamily = com.codetrio.spatialflow.ui.theme.AppFont.family,
+                 fontWeight = FontWeight.ExtraBold,
+                 textAlign = TextAlign.Center,
+                 maxLines = 1,
+@@ -667,7 +667,7 @@ fun HeaderSection(
+             Text(
+                 song?.artist ?: "Unknown Artist",
+                 style = MaterialTheme.typography.bodySmall,
+-                fontFamily = GoogleSansFlex,
++                fontFamily = com.codetrio.spatialflow.ui.theme.AppFont.family,
+                 color = MaterialTheme.colorScheme.onSurfaceVariant,
+                 textAlign = TextAlign.Center,
+                 maxLines = 1,
+@@ -735,7 +735,7 @@ fun ActionButtonRow1(
+             Row(verticalAlignment = Alignment.CenterVertically) {
+                 Icon(Icons.Filled.PlayArrow, null, modifier = Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onPrimaryContainer)
+                 Spacer(modifier = Modifier.width(8.dp))
+-                Text("Play", color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 20.sp, fontWeight = FontWeight.Medium, fontFamily = GoogleSansFlex)
++                Text("Play", color = MaterialTheme.colorScheme.onPrimaryContainer, fontSize = 20.sp, fontWeight = FontWeight.Medium, fontFamily = com.codetrio.spatialflow.ui.theme.AppFont.family)
+             }
+         }
+ 
+@@ -838,7 +838,7 @@ fun ActionButtonRow2(
+                     color = MaterialTheme.colorScheme.onSecondaryContainer,
+                     fontSize = 14.sp,
+                     fontWeight = FontWeight.Medium,
+-                    fontFamily = GoogleSansFlex
++                    fontFamily = com.codetrio.spatialflow.ui.theme.AppFont.family
+                 )
+             }
+         }
+@@ -874,9 +874,9 @@ fun ActionButtonRow2(
                  verticalAlignment = Alignment.CenterVertically
              ) {
                  Icon(
 -                    painter = painterResource(id = R.drawable.ic_skip_next),
 +                    painter = painterResource(id = R.drawable.ic_next_custom), // MOD: full-colour icon, no tint
++                    tint = androidx.compose.ui.graphics.Color.Unspecified, // MOD: keep the PNG's own colours
                      contentDescription = null,
 -                    tint = MaterialTheme.colorScheme.onTertiaryContainer,
                      modifier = Modifier.size(20.dp)
                  )
                  Spacer(modifier = Modifier.width(6.dp))
+@@ -885,7 +885,7 @@ fun ActionButtonRow2(
+                     color = MaterialTheme.colorScheme.onTertiaryContainer,
+                     fontSize = 14.sp,
+                     fontWeight = FontWeight.Medium,
+-                    fontFamily = GoogleSansFlex
++                    fontFamily = com.codetrio.spatialflow.ui.theme.AppFont.family
+                 )
+             }
+         }
+@@ -935,7 +935,7 @@ fun ActionButtonRow2(
+                     text = if (isOnline) "Download" else "Offline",
+                     fontSize = 14.sp,
+                     fontWeight = FontWeight.Medium,
+-                    fontFamily = GoogleSansFlex
++                    fontFamily = com.codetrio.spatialflow.ui.theme.AppFont.family
+                 )
+             }
+         }
+@@ -989,7 +989,7 @@ fun ExpressiveTabSwitcher(selectedTab: BottomSheetTab, onTabSelected: (BottomShe
+                         color = if (selectedTab == BottomSheetTab.OPTIONS) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                         fontSize = 14.sp,
+                         fontWeight = FontWeight.Bold,
+-                        fontFamily = GoogleSansFlex
++                        fontFamily = com.codetrio.spatialflow.ui.theme.AppFont.family
+                     )
+                 }
+             }
+@@ -1014,7 +1014,7 @@ fun ExpressiveTabSwitcher(selectedTab: BottomSheetTab, onTabSelected: (BottomShe
+                         color = if (selectedTab == BottomSheetTab.INFO) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                         fontSize = 14.sp,
+                         fontWeight = FontWeight.Bold,
+-                        fontFamily = GoogleSansFlex
++                        fontFamily = com.codetrio.spatialflow.ui.theme.AppFont.family
+                     )
+                 }
+             }
+@@ -1080,7 +1080,7 @@ fun InfoRow(
+                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.7f),
+                 fontSize = 14.sp,
+                 fontWeight = FontWeight.Medium,
+-                fontFamily = GoogleSansFlex
++                fontFamily = com.codetrio.spatialflow.ui.theme.AppFont.family
+             )
+             Spacer(modifier = Modifier.height(4.dp))
+             Text(
+@@ -1090,7 +1090,7 @@ fun InfoRow(
+                 fontWeight = FontWeight.Normal,
+                 maxLines = 3,
+                 overflow = TextOverflow.Ellipsis,
+-                fontFamily = GoogleSansFlex
++                fontFamily = com.codetrio.spatialflow.ui.theme.AppFont.family
+             )
+         }
+     }
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/TagEditorFragment.kt b/app/src/main/java/com/codetrio/spatialflow/ui/TagEditorFragment.kt
 index ad595b3..0748165 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/TagEditorFragment.kt
@@ -1012,8 +1450,63 @@ index 8790c39..f869ef6 100644
                  ),
                  windowInsets = WindowInsets(0, 0, 0, 0)
              )
+diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryRowStyle.kt b/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryRowStyle.kt
+new file mode 100644
+index 0000000..adaa408
+--- /dev/null
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryRowStyle.kt
+@@ -0,0 +1,49 @@
++package com.codetrio.spatialflow.ui.library
++
++import android.content.Context
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.graphics.Color
++
++/**
++ * MOD: colour and transparency for library rows and tiles (not the currently playing row).
++ * Saved in the AppSettings prefs. A null colour means "use the theme colour".
++ */
++object LibraryRowStyle {
++    private const val PREFS = "AppSettings"
++    private const val KEY_COLOR = "library_row_color"
++    private const val KEY_ALPHA = "library_row_alpha"
++
++    /** ARGB colour, or null for the theme colour. */
++    var argb: Int? by mutableStateOf(null)
++        private set
++    /** 0.2 (very see-through) to 1.0 (solid). */
++    var alpha: Float by mutableStateOf(1f)
++        private set
++
++    fun init(context: Context) {
++        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++        argb = if (prefs.contains(KEY_COLOR)) prefs.getInt(KEY_COLOR, 0) else null
++        alpha = prefs.getFloat(KEY_ALPHA, 1f).coerceIn(0.2f, 1f)
++    }
++
++    fun setColor(context: Context, value: Int?) {
++        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
++        if (value == null) editor.remove(KEY_COLOR) else editor.putInt(KEY_COLOR, value)
++        editor.apply()
++        argb = value
++    }
++
++    fun setAlpha(context: Context, value: Float) {
++        val v = value.coerceIn(0.2f, 1f)
++        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat(KEY_ALPHA, v).apply()
++        alpha = v
++    }
++
++    /** The colour to use for a row, given the theme colour [base]. */
++    fun tint(base: Color): Color {
++        val c = argb?.let { Color(it) } ?: base
++        return c.copy(alpha = alpha)
++    }
++}
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.kt b/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.kt
-index 9d2300c..348bdd8 100644
+index 9d2300c..b5c5fe5 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryScreen.kt
 @@ -173,7 +173,7 @@ fun LibraryScreen(
@@ -1084,6 +1577,15 @@ index 9d2300c..348bdd8 100644
                      "Playlists" -> PlaylistsTabContent(nestedScrollConnection, viewModel)
                      "Podcasts" -> PodcastsTabContent(nestedScrollConnection)
                      "Songs" -> SongsTabContent(nestedScrollConnection, viewModel)
+@@ -887,7 +900,7 @@ fun SongListItem(
+         onLongClick = onLongClick,
+         shapes = shapes,
+         colors = ListItemDefaults.colors(
+-            containerColor = if (isPlaying) playingBg else defaultBg,
++            containerColor = if (isPlaying) playingBg else LibraryRowStyle.tint(defaultBg), // MOD
+             headlineColor = contentColor,
+             supportingColor = subTextColor,
+             leadingIconColor = accentColor
 @@ -2598,7 +2611,7 @@ private fun RecapTabContent(
  
  // Background scanner helper
@@ -1095,7 +1597,7 @@ index 9d2300c..348bdd8 100644
          try {
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/library/LocalBrowse.kt b/app/src/main/java/com/codetrio/spatialflow/ui/library/LocalBrowse.kt
 new file mode 100644
-index 0000000..4c5e899
+index 0000000..9298fad
 --- /dev/null
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/library/LocalBrowse.kt
 @@ -0,0 +1,469 @@
@@ -1204,7 +1706,7 @@ index 0000000..4c5e899
 +            Text(song.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
 +        },
 +        leadingContent = { Icon(Icons.Default.MusicNote, contentDescription = null) },
-+        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
++        colors = ListItemDefaults.colors(containerColor = LibraryRowStyle.tint(MaterialTheme.colorScheme.surfaceContainer)),
 +        modifier = Modifier
 +            .clip(RoundedCornerShape(12.dp))
 +            .clickable {
@@ -1309,7 +1811,7 @@ index 0000000..4c5e899
 +                                contentScale = ContentScale.Crop
 +                            )
 +                        },
-+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
++                        colors = ListItemDefaults.colors(containerColor = LibraryRowStyle.tint(MaterialTheme.colorScheme.surfaceContainer)),
 +                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { openAlbum = a }
 +                    )
 +                }
@@ -1352,7 +1854,7 @@ index 0000000..4c5e899
 +                        headlineContent = { Text(name, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis) },
 +                        supportingContent = { Text("$count songs", color = MaterialTheme.colorScheme.onSurfaceVariant) },
 +                        leadingContent = { Icon(Icons.Default.Person, contentDescription = null, modifier = Modifier.size(40.dp)) },
-+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
++                        colors = ListItemDefaults.colors(containerColor = LibraryRowStyle.tint(MaterialTheme.colorScheme.surfaceContainer)),
 +                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable { openArtist = name }
 +                    )
 +                }
@@ -1456,7 +1958,7 @@ index 0000000..4c5e899
 +                                }
 +                            )
 +                        },
-+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
++                        colors = ListItemDefaults.colors(containerColor = LibraryRowStyle.tint(MaterialTheme.colorScheme.surfaceContainer)),
 +                        modifier = Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = !isHidden) { openFolder = f }
 +                    )
 +                }
@@ -1549,7 +2051,7 @@ index 0000000..4c5e899
 +                        headlineContent = { Text("${i + 1}. $title", maxLines = 1, overflow = TextOverflow.Ellipsis) },
 +                        supportingContent = { Text(artist, maxLines = 1, overflow = TextOverflow.Ellipsis) },
 +                        trailingContent = { Text(formatListening(ms)) },
-+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
++                        colors = ListItemDefaults.colors(containerColor = LibraryRowStyle.tint(MaterialTheme.colorScheme.surfaceContainer)),
 +                        modifier = Modifier.clip(RoundedCornerShape(12.dp))
 +                    )
 +                }
@@ -1560,7 +2062,7 @@ index 0000000..4c5e899
 +                    ListItem(
 +                        headlineContent = { Text("${i + 1}. $name", maxLines = 1, overflow = TextOverflow.Ellipsis) },
 +                        trailingContent = { Text(formatListening(ms)) },
-+                        colors = ListItemDefaults.colors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
++                        colors = ListItemDefaults.colors(containerColor = LibraryRowStyle.tint(MaterialTheme.colorScheme.surfaceContainer)),
 +                        modifier = Modifier.clip(RoundedCornerShape(12.dp))
 +                    )
 +                }
@@ -1614,10 +2116,10 @@ index a2c13f6..35d945a 100644
              } else if (!videoId.isNullOrEmpty()) {
                  "https://img.youtube.com/vi/$videoId/hqdefault.jpg"
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt b/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt
-index c7ac702..520f334 100644
+index c7ac702..12a956e 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt
-@@ -318,16 +318,24 @@ fun FullPlayer(
+@@ -318,23 +318,32 @@ fun FullPlayer(
          }
      }
  
@@ -1644,12 +2146,54 @@ index c7ac702..520f334 100644
  
          val density = androidx.compose.ui.platform.LocalDensity.current
          val statusBarTopDp = with(density) { androidx.compose.foundation.layout.WindowInsets.statusBars.getTop(this).toDp() }
-@@ -591,12 +599,12 @@ fun FullPlayer(
+         val minTopOffset = statusBarTopDp + 68.dp // Removed 16.dp extra gap
+ 
+         // Calculate top offset to perfectly match yEndPx in PlayerBottomSheetCompose
+-        val topOffset = ((screenHeight - albumArtSize) / 2f - 220.dp).coerceAtLeast(minTopOffset)
++        // MOD: position from the MAX art size so the controls stay put when the art size changes
++        val topOffset = ((screenHeight - screenWidth * com.codetrio.spatialflow.ui.theme.MAX_ART_SIZE_FRACTION) / 2f - 220.dp).coerceAtLeast(minTopOffset)
+ 
+         var lyricsButtonCenterInRoot by remember { mutableStateOf<Offset?>(null) }
+         val lyricsRevealProgress by animateFloatAsState(
+@@ -389,6 +398,9 @@ fun FullPlayer(
+                     .size(albumArtSize)
+             )
+ 
++            // MOD: fill the gap up to the max art size so the layout below doesn't shift
++            Spacer(modifier = Modifier.height(screenWidth * com.codetrio.spatialflow.ui.theme.MAX_ART_SIZE_FRACTION - albumArtSize))
++
+             Spacer(modifier = Modifier.height(12.dp))
+ 
+             // Metadata row: title/artist
+@@ -565,6 +577,12 @@ fun FullPlayer(
+ 
+             Spacer(modifier = Modifier.height(16.dp))
+ 
++            VisualizerBars( // MOD: audio visualizer (off by default; toggle in Settings)
++                modifier = Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 24.dp),
++                color = dynamicAccentColor.copy(alpha = 0.85f)
++            )
++            Spacer(modifier = Modifier.height(12.dp))
++
+             androidx.compose.material3.ButtonGroup(
+                 modifier = Modifier
+                     .fillMaxWidth()
+@@ -585,18 +603,21 @@ fun FullPlayer(
+                             ),
+                             label = "PrevCorner"
+                         )
++                        val prevHold = remember { HoldSeekState() } // MOD: hold to rewind
+                         androidx.compose.material3.Button(
+-                            onClick = onPreviousClick,
++                            onClick = { if (!prevHold.fired) onPreviousClick() },
+                             modifier = with(scope) {
                                  Modifier
                                      .animateWidth(interactionSource)
                                      .weight(1f)
 -                                    .height(76.dp)
 +                                    .height((76f * btnScale).dp)
++                            }.holdToSeek(prevHold, -3000) { delta ->
++                                onSeekTo((currentPositionProvider() + delta).coerceIn(0, uiState.duration))
                              },
                              interactionSource = interactionSource,
                              shape = RoundedCornerShape(cornerRadius),
@@ -1659,19 +2203,20 @@ index c7ac702..520f334 100644
                                  contentColor = contentColor
                              ),
                              contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-@@ -606,9 +614,9 @@ fun FullPlayer(
+@@ -606,9 +627,10 @@ fun FullPlayer(
                                  contentAlignment = Alignment.Center
                              ) {
                                  Icon(
 -                                    painter = painterResource(id = R.drawable.ic_skip_previous),
 +                                    painter = painterResource(id = R.drawable.ic_previous_custom), // MOD: custom icon
++                                    tint = androidx.compose.ui.graphics.Color.Unspecified, // MOD: keep the PNG's own colours
                                      contentDescription = "Previous Song",
 -                                    modifier = Modifier.size(36.dp)
 +                                    modifier = Modifier.size((36f * btnScale).dp)
                                  )
                              }
                          }
-@@ -633,13 +641,14 @@ fun FullPlayer(
+@@ -633,13 +655,14 @@ fun FullPlayer(
                                  Modifier
                                      .animateWidth(interactionSource)
                                      .weight(1.2f)
@@ -1689,24 +2234,35 @@ index c7ac702..520f334 100644
                              ),
                              contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
                          ) {
-@@ -648,9 +657,9 @@ fun FullPlayer(
+@@ -648,9 +671,10 @@ fun FullPlayer(
                                  contentAlignment = Alignment.Center
                              ) {
                                  Icon(
 -                                    painter = painterResource(id = if (uiState.isPlaying) R.drawable.ic_pause else R.drawable.ic_play),
 +                                    painter = painterResource(id = if (uiState.isPlaying) R.drawable.ic_pause_custom else R.drawable.ic_play_custom), // MOD: custom icons
++                                    tint = androidx.compose.ui.graphics.Color.Unspecified, // MOD: keep the PNG's own colours
                                      contentDescription = if (uiState.isPlaying) "Pause" else "Play",
 -                                    modifier = Modifier.size(42.dp)
 +                                    modifier = Modifier.size((42f * btnScale).dp)
                                  )
                              }
                          }
-@@ -675,12 +684,12 @@ fun FullPlayer(
+@@ -669,18 +693,21 @@ fun FullPlayer(
+                             ),
+                             label = "NextCorner"
+                         )
++                        val nextHold = remember { HoldSeekState() } // MOD: hold to fast-forward
+                         androidx.compose.material3.Button(
+-                            onClick = onNextClick,
++                            onClick = { if (!nextHold.fired) onNextClick() },
+                             modifier = with(scope) {
                                  Modifier
                                      .animateWidth(interactionSource)
                                      .weight(1f)
 -                                    .height(76.dp)
 +                                    .height((76f * btnScale).dp)
++                            }.holdToSeek(nextHold, 3000) { delta ->
++                                onSeekTo((currentPositionProvider() + delta).coerceIn(0, uiState.duration))
                              },
                              interactionSource = interactionSource,
                              shape = RoundedCornerShape(cornerRadius),
@@ -1716,24 +2272,113 @@ index c7ac702..520f334 100644
                                  contentColor = contentColor
                              ),
                              contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
-@@ -690,9 +699,9 @@ fun FullPlayer(
+@@ -690,9 +717,10 @@ fun FullPlayer(
                                  contentAlignment = Alignment.Center
                              ) {
                                  Icon(
 -                                    painter = painterResource(id = R.drawable.ic_skip_next),
 +                                    painter = painterResource(id = R.drawable.ic_next_custom), // MOD: custom icon
++                                    tint = androidx.compose.ui.graphics.Color.Unspecified, // MOD: keep the PNG's own colours
                                      contentDescription = "Next Song",
 -                                    modifier = Modifier.size(36.dp)
 +                                    modifier = Modifier.size((36f * btnScale).dp)
                                  )
                              }
                          }
+diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/player/HoldToSeek.kt b/app/src/main/java/com/codetrio/spatialflow/ui/player/HoldToSeek.kt
+new file mode 100644
+index 0000000..db39a6b
+--- /dev/null
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/HoldToSeek.kt
+@@ -0,0 +1,44 @@
++package com.codetrio.spatialflow.ui.player
++
++import androidx.compose.foundation.gestures.detectTapGestures
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.rememberCoroutineScope
++import androidx.compose.runtime.rememberUpdatedState
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.input.pointer.pointerInput
++import kotlinx.coroutines.delay
++import kotlinx.coroutines.isActive
++import kotlinx.coroutines.launch
++
++/** MOD: set to true when a press became a hold-seek, so the button's click on release is skipped. */
++class HoldSeekState {
++    var fired: Boolean = false
++}
++
++/**
++ * MOD: press and hold to seek. After 400 ms the position moves by [deltaMs] every 300 ms
++ * until the finger lifts. A short tap still reaches the button's onClick.
++ */
++@Composable
++fun Modifier.holdToSeek(state: HoldSeekState, deltaMs: Int, onSeek: (Int) -> Unit): Modifier {
++    val scope = rememberCoroutineScope()
++    val seek by rememberUpdatedState(onSeek)
++    return this.pointerInput(deltaMs) {
++        detectTapGestures(
++            onPress = {
++                state.fired = false
++                val job = scope.launch {
++                    delay(400)
++                    state.fired = true
++                    while (isActive) {
++                        seek(deltaMs)
++                        delay(300)
++                    }
++                }
++                tryAwaitRelease()
++                job.cancel()
++            }
++        )
++    }
++}
+diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/player/VisualizerBars.kt b/app/src/main/java/com/codetrio/spatialflow/ui/player/VisualizerBars.kt
+new file mode 100644
+index 0000000..734a229
+--- /dev/null
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/VisualizerBars.kt
+@@ -0,0 +1,32 @@
++package com.codetrio.spatialflow.ui.player
++
++import androidx.compose.foundation.Canvas
++import androidx.compose.runtime.Composable
++import androidx.compose.runtime.collectAsState
++import androidx.compose.runtime.getValue
++import androidx.compose.ui.Modifier
++import androidx.compose.ui.geometry.CornerRadius
++import androidx.compose.ui.geometry.Offset
++import androidx.compose.ui.geometry.Size
++import androidx.compose.ui.graphics.Color
++import com.codetrio.spatialflow.service.VisualizerLevels
++
++/** MOD: row of bars that rise and fall with the music. Draws nothing when the visualizer is off. */
++@Composable
++fun VisualizerBars(modifier: Modifier, color: Color) {
++    val levels by VisualizerLevels.levels.collectAsState()
++    if (!VisualizerLevels.enabled) return
++    Canvas(modifier = modifier) {
++        val slot = size.width / levels.size
++        val barWidth = slot * 0.6f
++        levels.forEachIndexed { i, v ->
++            val h = (v * size.height).coerceAtLeast(3f)
++            drawRoundRect(
++                color = color,
++                topLeft = Offset(i * slot + (slot - barWidth) / 2f, size.height - h),
++                size = Size(barWidth, h),
++                cornerRadius = CornerRadius(barWidth / 2f)
++            )
++        }
++    }
++}
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt b/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt
 new file mode 100644
-index 0000000..fb2345b
+index 0000000..daf9c9f
 --- /dev/null
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt
-@@ -0,0 +1,140 @@
+@@ -0,0 +1,143 @@
 +package com.codetrio.spatialflow.ui.theme
 +
 +import android.content.Context
@@ -1770,7 +2415,7 @@ index 0000000..fb2345b
 +    val ctx = LocalContext.current
 +    val prefs = remember(ctx) { artPrefs(ctx) }
 +    val size by prefs.observeKey(ArtOverride.KEY_SIZE, 0.9f)
-+    return size.coerceIn(0.5f, 0.95f)
++    return size.coerceIn(0.5f, MAX_ART_SIZE_FRACTION)
 +}
 +
 +object AlbumArtStore {
@@ -1870,10 +2515,126 @@ index 0000000..fb2345b
 +        Slider(
 +            value = size.coerceIn(0.5f, 0.95f),
 +            onValueChange = { prefs.edit { putFloat(ArtOverride.KEY_SIZE, (Math.round(it * 20f) / 20f)) } },
-+            valueRange = 0.5f..0.95f
++            valueRange = 0.5f..MAX_ART_SIZE_FRACTION
 +        )
 +    }
 +}
++
++/** Largest album-art size, as a fraction of screen width. Layout positions use this so the controls don't move when the size changes. */
++const val MAX_ART_SIZE_FRACTION = 0.95f
+diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/theme/AppFont.kt b/app/src/main/java/com/codetrio/spatialflow/ui/theme/AppFont.kt
+new file mode 100644
+index 0000000..082a09e
+--- /dev/null
++++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/AppFont.kt
+@@ -0,0 +1,107 @@
++package com.codetrio.spatialflow.ui.theme
++
++import android.content.Context
++import android.net.Uri
++import android.provider.OpenableColumns
++import androidx.compose.material3.Typography
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.setValue
++import androidx.compose.ui.text.font.Font
++import androidx.compose.ui.text.font.FontFamily
++import java.io.File
++
++// MOD: user-selectable app font. Built-in choices plus one imported .ttf/.otf file.
++// The choice is saved in the AppSettings prefs; the imported file lives in app storage.
++object AppFont {
++    private const val PREFS = "AppSettings"
++    private const val KEY_CHOICE = "app_font_choice"
++    private const val KEY_CUSTOM_NAME = "app_font_custom_name"
++    private const val CUSTOM_FILE = "custom_app_font.ttf"
++
++    /** "default", "sans", "serif", "mono", "cursive" or "custom". */
++    var choice by mutableStateOf("default")
++        private set
++    /** Display name of the imported font, or null if none is imported. */
++    var customName by mutableStateOf<String?>(null)
++        private set
++    var family by mutableStateOf<FontFamily>(GoogleSansFlex)
++        private set
++
++    fun init(context: Context) {
++        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++        customName = prefs.getString(KEY_CUSTOM_NAME, null)
++        choice = prefs.getString(KEY_CHOICE, "default") ?: "default"
++        family = buildFamily(context, choice)
++    }
++
++    fun select(context: Context, newChoice: String) {
++        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++            .edit().putString(KEY_CHOICE, newChoice).apply()
++        choice = newChoice
++        family = buildFamily(context, newChoice)
++    }
++
++    /** Copies the picked file into app storage and selects it. Returns false if it is not a .ttf or .otf. */
++    fun importCustom(context: Context, uri: Uri, displayName: String): Boolean {
++        val ext = displayName.substringAfterLast('.', "").lowercase()
++        if (ext != "ttf" && ext != "otf") return false
++        return try {
++            val target = File(context.filesDir, CUSTOM_FILE)
++            context.contentResolver.openInputStream(uri)?.use { input ->
++                target.outputStream().use { input.copyTo(it) }
++            } ?: return false
++            context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++                .edit().putString(KEY_CUSTOM_NAME, displayName).apply()
++            customName = displayName
++            select(context, "custom")
++            true
++        } catch (e: Exception) {
++            false
++        }
++    }
++
++    fun displayName(context: Context, uri: Uri): String =
++        try {
++            context.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
++                ?.use { c -> if (c.moveToFirst()) c.getString(0) else null }
++                ?: "Custom font"
++        } catch (e: Exception) {
++            "Custom font"
++        }
++
++    private fun buildFamily(context: Context, choice: String): FontFamily = when (choice) {
++        "sans" -> FontFamily.SansSerif
++        "serif" -> FontFamily.Serif
++        "mono" -> FontFamily.Monospace
++        "cursive" -> FontFamily.Cursive
++        "custom" -> {
++            val file = File(context.filesDir, CUSTOM_FILE)
++            if (file.isFile) {
++                try { FontFamily(Font(file)) } catch (e: Exception) { GoogleSansFlex }
++            } else {
++                GoogleSansFlex
++            }
++        }
++        else -> GoogleSansFlex
++    }
++}
++
++/** Returns this typography with every style switched to [ff]. */
++fun Typography.withFamily(ff: FontFamily): Typography = copy(
++    displayLarge = displayLarge.copy(fontFamily = ff),
++    displayMedium = displayMedium.copy(fontFamily = ff),
++    displaySmall = displaySmall.copy(fontFamily = ff),
++    headlineLarge = headlineLarge.copy(fontFamily = ff),
++    headlineMedium = headlineMedium.copy(fontFamily = ff),
++    headlineSmall = headlineSmall.copy(fontFamily = ff),
++    titleLarge = titleLarge.copy(fontFamily = ff),
++    titleMedium = titleMedium.copy(fontFamily = ff),
++    titleSmall = titleSmall.copy(fontFamily = ff),
++    bodyLarge = bodyLarge.copy(fontFamily = ff),
++    bodyMedium = bodyMedium.copy(fontFamily = ff),
++    bodySmall = bodySmall.copy(fontFamily = ff),
++    labelLarge = labelLarge.copy(fontFamily = ff),
++    labelMedium = labelMedium.copy(fontFamily = ff),
++    labelSmall = labelSmall.copy(fontFamily = ff)
++)
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomBackground.kt b/app/src/main/java/com/codetrio/spatialflow/ui/theme/CustomBackground.kt
 new file mode 100644
 index 0000000..c007e1b
@@ -2339,7 +3100,7 @@ index 0000000..9e532f3
 +    )
 +}
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt b/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt
-index e964da3..96cac40 100644
+index e964da3..c18d87b 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/theme/Theme.kt
 @@ -243,6 +243,12 @@ fun SpatialFlowTheme(
@@ -2355,15 +3116,17 @@ index e964da3..96cac40 100644
      val view = LocalView.current
      if (!view.isInEditMode) {
          SideEffect {
-@@ -255,7 +261,7 @@ fun SpatialFlowTheme(
+@@ -255,8 +261,8 @@ fun SpatialFlowTheme(
      }
  
      MaterialExpressiveTheme(
 -        colorScheme = colorScheme,
+-        typography = Typography,
 +        colorScheme = customizedScheme,
-         typography = Typography,
++        typography = remember(AppFont.family) { Typography.withFamily(AppFont.family) }, // MOD: chosen app font
          motionScheme = MotionScheme.expressive(),
          content = content
+     )
 diff --git a/app/src/main/java/com/codetrio/spatialflow/update/UpdateManager.java b/app/src/main/java/com/codetrio/spatialflow/update/UpdateManager.java
 index 0c28a42..7482789 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/update/UpdateManager.java
