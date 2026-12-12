@@ -10,7 +10,7 @@ jobs:
       - uses: actions/checkout@v4
 
       - name: Apply ROG mod patch
-        run: patch -p1 < rog-mod.patch
+        run: git apply rog-mod.patch
 
       - uses: actions/setup-java@v4
         with:
