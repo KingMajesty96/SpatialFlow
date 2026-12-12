@@ -1,9 +1,9 @@
 diff --git a/ROG_MOD_NOTES.md b/ROG_MOD_NOTES.md
 new file mode 100644
-index 0000000..c3c77ec
+index 0000000..43efbb4
 --- /dev/null
 +++ b/ROG_MOD_NOTES.md
-@@ -0,0 +1,87 @@
+@@ -0,0 +1,99 @@
 +# SpatialFlow – ROG Phone 1 fork notes
 +Changes:
 +- Release builds are always signed (debug key fallback) – unsigned APKs cannot be installed.
@@ -91,6 +91,18 @@ index 0000000..c3c77ec
 +
 +## Library row colour and transparency
 +Settings > Library row colour: preset colours and a transparency slider for song rows and the Albums / Artists / Folders / Recap tiles. The playing row keeps its highlight colour.
++
++## Crossfade fix
++The playback service now reads the Settings crossfade toggle (it used to ignore it). Duration defaults to 3 s, the same as the Settings slider. Crossfade overlaps two players.
++
++## Album-art colours removed from the player
++The player accent and background no longer come from the album art. The accent falls back to the fixed purple, and the background to the default dark colour.
++
++## Visualizer colour
++Settings > Appearance > Visualizer colour: Accent (follows the player accent), White, Cyan, Pink, Green, Amber.
++
++## Album art disabled
++With album art set to Disabled, the grey placeholder frame is no longer drawn. The space it used is still reserved in the player layout.
 diff --git a/app/build.gradle b/app/build.gradle
 index 4e8c953..6cae619 100644
 --- a/app/build.gradle
@@ -160,10 +172,18 @@ index db6a3fe..610155f 100644
      <uses-permission android:name="android.permission.RECORD_AUDIO" />
      <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
 diff --git a/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt b/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt
-index 00e9d09..9e34520 100644
+index 00e9d09..a1b6a7b 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/MainActivity.kt
-@@ -229,7 +229,8 @@ class MainActivity : AppCompatActivity() {
+@@ -159,6 +159,7 @@ class MainActivity : AppCompatActivity() {
+         playerViewModel.loadLastPlaybackState()
+ 
+         startAudioService()
++        checkAudioPermission() // MOD: ask for storage at launch (onboarding is skipped in the offline build)
+         // Permissions are now handled in Onboarding Screen
+ 
+         setContent {
+@@ -229,7 +230,8 @@ class MainActivity : AppCompatActivity() {
                          }
  
                          val navBarHeight by animateDpAsState(if (dynamicNavStyle) 64.dp else 80.dp, label = "navBarHeight")
@@ -173,7 +193,7 @@ index 00e9d09..9e34520 100644
                          val navElevation by animateDpAsState(if (dynamicNavStyle) 8.dp else 3.dp, label = "navElevation")
                          val bottomPadding = WindowInsets.navigationBars.asPaddingValues().calculateBottomPadding()
  
-@@ -247,11 +248,11 @@ class MainActivity : AppCompatActivity() {
+@@ -247,11 +249,11 @@ class MainActivity : AppCompatActivity() {
                                      val height = coordinates.size.height.toFloat()
                                      playerViewModel.setBottomNavHeight(height)
                                  },
@@ -188,7 +208,7 @@ index 00e9d09..9e34520 100644
                                  Triple("library", "Library", R.drawable.ic_library_music),
                                  Triple("effects", "Effects", R.drawable.ic_equalizer),
                                  Triple("settings", "Settings", R.drawable.ic_settings)
-@@ -310,6 +311,7 @@ class MainActivity : AppCompatActivity() {
+@@ -310,6 +312,7 @@ class MainActivity : AppCompatActivity() {
                      Box(
                          modifier = Modifier.fillMaxSize()
                      ) {
@@ -196,7 +216,7 @@ index 00e9d09..9e34520 100644
                          Box(
                              modifier = Modifier
                                  .fillMaxSize()
-@@ -326,7 +328,7 @@ class MainActivity : AppCompatActivity() {
+@@ -326,7 +329,7 @@ class MainActivity : AppCompatActivity() {
  
                              NavHost(
                                  navController = currentNavController,
@@ -205,7 +225,7 @@ index 00e9d09..9e34520 100644
                                  modifier = Modifier.fillMaxSize(),
                                  enterTransition = {
                                      val initialRoute = initialState.destination.route ?: ""
-@@ -411,6 +413,7 @@ class MainActivity : AppCompatActivity() {
+@@ -411,6 +414,7 @@ class MainActivity : AppCompatActivity() {
                                      )
                                  }
                                  composable("explore") {
@@ -213,7 +233,7 @@ index 00e9d09..9e34520 100644
                                      ExploreScreen(
                                          viewModel = exploreViewModel,
                                          playerSharedViewModel = playerViewModel,
-@@ -424,8 +427,10 @@ class MainActivity : AppCompatActivity() {
+@@ -424,8 +428,10 @@ class MainActivity : AppCompatActivity() {
                                              }
                                          }
                                      )
@@ -224,7 +244,7 @@ index 00e9d09..9e34520 100644
                                      LibraryScreen(
                                          viewModel = playerViewModel,
                                          onEditSong = { song ->
-@@ -442,13 +447,16 @@ class MainActivity : AppCompatActivity() {
+@@ -442,13 +448,16 @@ class MainActivity : AppCompatActivity() {
                                              }
                                          }
                                      )
@@ -242,7 +262,7 @@ index 00e9d09..9e34520 100644
                                  }
                                  composable("tag_editor") {
                                      editingSong?.let { song ->
-@@ -545,6 +553,7 @@ class MainActivity : AppCompatActivity() {
+@@ -545,6 +554,7 @@ class MainActivity : AppCompatActivity() {
      }
  
      private fun checkForUpdateOnLaunch() {
@@ -387,10 +407,18 @@ index a8d8516..3c250c8 100644
          if (albumId > 0) {
              return "content://media/external/audio/albumart/$albumId".toUri()
 diff --git a/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt b/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt
-index bdc9365..d44272d 100644
+index bdc9365..fd13d53 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/service/AudioPlaybackService.kt
-@@ -153,6 +153,8 @@ class AudioPlaybackService : MediaSessionService() {
+@@ -93,6 +93,7 @@ class AudioPlaybackService : MediaSessionService() {
+ 
+         private const val PREFS_NAME = "AppSettings"
+         private const val KEY_CROSSFADE_DURATION = "crossfade_duration"
++        private const val KEY_CROSSFADE_ENABLED = "crossfade_enabled" // MOD: the Settings toggle
+         private const val KEY_AUDIO_FOCUS = "audio_focus"
+ 
+         val CMD_TOGGLE_LOOP = SessionCommand(ACTION_TOGGLE_LOOP, Bundle.EMPTY)
+@@ -153,6 +154,8 @@ class AudioPlaybackService : MediaSessionService() {
      private var reverbEffect: EnvironmentalReverb? = null
      private var lastEffectsSessionId = -1
      private var mainProcessor = StereoBalanceProcessor()
@@ -399,7 +427,7 @@ index bdc9365..d44272d 100644
      private var nextProcessor: StereoBalanceProcessor? = null
  
      private var crossfadeDurationMs = 0
-@@ -419,10 +421,16 @@ class AudioPlaybackService : MediaSessionService() {
+@@ -419,10 +422,16 @@ class AudioPlaybackService : MediaSessionService() {
                  enableDecoderFallback: Boolean, audioSink: androidx.media3.exoplayer.audio.AudioSink, eventHandler: Handler,
                  eventListener: androidx.media3.exoplayer.audio.AudioRendererEventListener, out: java.util.ArrayList<androidx.media3.exoplayer.Renderer>
              ) {
@@ -417,7 +445,14 @@ index bdc9365..d44272d 100644
                      )).build()
                  super.buildAudioRenderers(context, extensionRendererMode, mediaCodecSelector, enableDecoderFallback, customAudioSink, eventHandler, eventListener, out)
              }
-@@ -1694,8 +1702,28 @@ class AudioPlaybackService : MediaSessionService() {
+@@ -1690,13 +1699,35 @@ class AudioPlaybackService : MediaSessionService() {
+ 
+     private fun loadAudioPreferences() {
+         val prefs = getSharedPreferences(PREFS_NAME, MODE_PRIVATE)
+-        crossfadeDurationMs = (prefs.getFloat(KEY_CROSSFADE_DURATION, 0f) * 1000).toInt()
++        // MOD: the toggle decides; the duration defaults to 3 s, the same as the Settings slider
++        val crossfadeOn = prefs.getBoolean(KEY_CROSSFADE_ENABLED, false)
++        crossfadeDurationMs = if (crossfadeOn) (prefs.getFloat(KEY_CROSSFADE_DURATION, 3f) * 1000).toInt() else 0
          audioFocusEnabled = prefs.getBoolean(KEY_AUDIO_FOCUS, true)
      }
  
@@ -442,10 +477,12 @@ index bdc9365..d44272d 100644
 +
      private fun setupPreferenceListener() {
          prefListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
+-            if (KEY_CROSSFADE_DURATION == key || KEY_AUDIO_FOCUS == key) loadAudioPreferences()
 +            if (key != null && key.startsWith("eq10_")) applyGraphicEq()
-             if (KEY_CROSSFADE_DURATION == key || KEY_AUDIO_FOCUS == key) loadAudioPreferences()
++            if (KEY_CROSSFADE_DURATION == key || KEY_CROSSFADE_ENABLED == key || KEY_AUDIO_FOCUS == key) loadAudioPreferences()
              if (com.codetrio.spatialflow.ui.SettingsViewModel.KEY_VOLUME_NORMALIZATION_ENABLED == key || 
                  com.codetrio.spatialflow.ui.SettingsViewModel.KEY_TARGET_LUFS == key) {
+                 updateBaseVolume()
 diff --git a/app/src/main/java/com/codetrio/spatialflow/service/GraphicEqProcessor.kt b/app/src/main/java/com/codetrio/spatialflow/service/GraphicEqProcessor.kt
 new file mode 100644
 index 0000000..ae1d1c6
@@ -620,16 +657,19 @@ index 0000000..ae1d1c6
 +}
 diff --git a/app/src/main/java/com/codetrio/spatialflow/service/VisualizerProcessor.kt b/app/src/main/java/com/codetrio/spatialflow/service/VisualizerProcessor.kt
 new file mode 100644
-index 0000000..433955e
+index 0000000..b3ed0bc
 --- /dev/null
 +++ b/app/src/main/java/com/codetrio/spatialflow/service/VisualizerProcessor.kt
-@@ -0,0 +1,90 @@
+@@ -0,0 +1,107 @@
 +package com.codetrio.spatialflow.service
 +
 +import android.content.Context
 +import androidx.media3.common.C
 +import androidx.media3.common.audio.AudioProcessor
 +import androidx.media3.common.audio.BaseAudioProcessor
++import androidx.compose.runtime.getValue
++import androidx.compose.runtime.mutableStateOf
++import androidx.compose.runtime.setValue
 +import kotlinx.coroutines.flow.MutableStateFlow
 +import kotlinx.coroutines.flow.StateFlow
 +import kotlinx.coroutines.flow.asStateFlow
@@ -641,6 +681,11 @@ index 0000000..433955e
 +    const val SIZE = 24
 +    private const val PREFS = "AppSettings"
 +    private const val KEY = "visualizer_enabled"
++    private const val KEY_COLOR = "visualizer_color"
++
++    /** MOD: bar colour as ARGB, or null to follow the player accent. */
++    var colorArgb: Int? by mutableStateOf(null)
++        private set
 +
 +    @Volatile
 +    var enabled: Boolean = false
@@ -650,13 +695,22 @@ index 0000000..433955e
 +    val levels: StateFlow<List<Float>> = _levels.asStateFlow()
 +
 +    fun init(context: Context) {
-+        enabled = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY, false)
++        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
++        enabled = prefs.getBoolean(KEY, false)
++        colorArgb = if (prefs.contains(KEY_COLOR)) prefs.getInt(KEY_COLOR, 0) else null
 +    }
 +
 +    fun setEnabled(context: Context, on: Boolean) {
 +        enabled = on
 +        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY, on).apply()
 +        if (!on) _levels.value = List(SIZE) { 0f }
++    }
++
++    fun setColor(context: Context, argb: Int?) {
++        val editor = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
++        if (argb == null) editor.remove(KEY_COLOR) else editor.putInt(KEY_COLOR, argb)
++        editor.apply()
++        colorArgb = argb
 +    }
 +
 +    internal fun push(level: Float) {
@@ -905,10 +959,18 @@ index 0000000..1798c55
 +    }
 +}
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt b/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt
-index 623d10e..460f362 100644
+index 623d10e..c5a91bd 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/PlayerBottomSheetCompose.kt
-@@ -1105,7 +1105,7 @@ fun PlayerBottomSheetCompose(
+@@ -1,5 +1,7 @@
+ package com.codetrio.spatialflow.ui
+ 
++import com.codetrio.spatialflow.ui.player.HoldSeekState
++import com.codetrio.spatialflow.ui.player.holdToSeek
+ import android.annotation.SuppressLint
+ import android.content.Context
+ import android.os.Build
+@@ -1105,7 +1107,7 @@ fun PlayerBottomSheetCompose(
                      // Integrated shared artwork layer. In lyrics mode the same ArtworkPager
                      // moves into the app bar as a compact thumbnail instead of being hidden.
                      val screenWidth = LocalConfiguration.current.screenWidthDp
@@ -917,7 +979,7 @@ index 623d10e..460f362 100644
                      val statusBarTopPx = WindowInsets.statusBars.getTop(density).toFloat()
  
                      Box(
-@@ -1128,7 +1128,8 @@ fun PlayerBottomSheetCompose(
+@@ -1128,7 +1130,8 @@ fun PlayerBottomSheetCompose(
  
                                  val yStartPx = 16.dp.toPx()
                                  val minTopOffsetDp = with(density) { statusBarTopPx.toDp() } + 68.dp // Removed 16.dp extra gap
@@ -927,9 +989,18 @@ index 623d10e..460f362 100644
                                  val yEndPx = with(density) { topOffsetDp.toPx() }
  
                                  val normalX = androidx.compose.ui.util.lerp(xStartPx, xEndPx, t)
-@@ -1384,9 +1385,9 @@ private fun MiniPlayerContentInternal(
+@@ -1382,11 +1385,17 @@ private fun MiniPlayerContentInternal(
+ 
+         // Controls Row using custom icons painterResource
          Row(verticalAlignment = Alignment.CenterVertically) {
-             IconButton(onClick = { viewModel.playPreviousSong() }) {
+-            IconButton(onClick = { viewModel.playPreviousSong() }) {
++            val miniPrevHold = remember { HoldSeekState() } // MOD: hold to rewind
++            IconButton(
++                onClick = { if (!miniPrevHold.fired) viewModel.playPreviousSong() },
++                modifier = Modifier.holdToSeek(miniPrevHold, -3000) { delta ->
++                    viewModel.seekTo((viewModel.currentPosition.value + delta).coerceIn(0, viewModel.duration.value))
++                }
++            ) {
                  Icon(
 -                    painter = painterResource(R.drawable.ic_skip_previous),
 +                    painter = painterResource(R.drawable.ic_previous_custom), // MOD: full-colour icon, no tint
@@ -939,7 +1010,7 @@ index 623d10e..460f362 100644
                      modifier = Modifier.size(24.dp)
                  )
              }
-@@ -1400,18 +1401,18 @@ private fun MiniPlayerContentInternal(
+@@ -1400,18 +1409,24 @@ private fun MiniPlayerContentInternal(
                      .background(playBgColor, CircleShape)
              ) {
                  Icon(
@@ -952,7 +1023,14 @@ index 623d10e..460f362 100644
                  )
              }
  
-             IconButton(onClick = { viewModel.playNextSong() }) {
+-            IconButton(onClick = { viewModel.playNextSong() }) {
++            val miniNextHold = remember { HoldSeekState() } // MOD: hold to fast-forward
++            IconButton(
++                onClick = { if (!miniNextHold.fired) viewModel.playNextSong() },
++                modifier = Modifier.holdToSeek(miniNextHold, 3000) { delta ->
++                    viewModel.seekTo((viewModel.currentPosition.value + delta).coerceIn(0, viewModel.duration.value))
++                }
++            ) {
                  Icon(
 -                    painter = painterResource(R.drawable.ic_skip_next),
 +                    painter = painterResource(R.drawable.ic_next_custom), // MOD: full-colour icon, no tint
@@ -963,7 +1041,7 @@ index 623d10e..460f362 100644
                  )
              }
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt
-index 635b8df..37dbcd0 100644
+index 635b8df..0198f37 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt
 @@ -472,6 +472,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
@@ -1018,7 +1096,7 @@ index 635b8df..37dbcd0 100644
              .statusBarsPadding()
              .then(if (isLandscape) Modifier.padding(start = 88.dp) else Modifier)
              .nestedScroll(nestedScrollConnection)
-@@ -1698,6 +1711,18 @@ private fun AppearanceScreen(
+@@ -1698,6 +1711,26 @@ private fun AppearanceScreen(
                  add { HideNavLabelsRow(hideNavLabels, onHideNavLabelsChange) }
                  add { DynamicNavStyleRow(dynamicNavStyle, onDynamicNavStyleChange) }
              })
@@ -1034,22 +1112,28 @@ index 635b8df..37dbcd0 100644
 +            // MOD: custom colours + button size
 +            SettingsHeader("Colors & buttons")
 +            SettingsGroupCard(listOf { com.codetrio.spatialflow.ui.theme.CustomColorSettings() })
++
++            // MOD: visualizer and library row colour moved here from playback
++            SettingsHeader("Visualizer & library")
++            SettingsGroupCard(buildList {
++                add { VisualizerRow() }
++                add { VisualizerColorRow() } // MOD
++                add { LibraryRowStyleRow() }
++            })
          }
      }
  }
-@@ -1857,7 +1882,10 @@ private fun PlaybackScreen(
+@@ -1857,7 +1890,8 @@ private fun PlaybackScreen(
  
              SettingsHeader("Streaming Quality")
              SettingsGroupCard(listOf(
 -                { AudioQualityRow(audioQuality, onAudioQualityChange) }
 +                { AudioQualityRow(audioQuality, onAudioQualityChange) },
-+                { FontPickerRow() }, // MOD
-+                { VisualizerRow() }, // MOD
-+                { LibraryRowStyleRow() } // MOD
++                { FontPickerRow() } // MOD
              ))
              
              SettingsHeader("Audio Focus")
-@@ -2108,7 +2136,7 @@ private fun WhatsNewScreen(navController: androidx.navigation.NavController) {
+@@ -2108,7 +2142,7 @@ private fun WhatsNewScreen(navController: androidx.navigation.NavController) {
                  },
                  scrollBehavior = scrollBehavior,
                  colors = TopAppBarDefaults.largeTopAppBarColors(
@@ -1058,7 +1142,7 @@ index 635b8df..37dbcd0 100644
                      scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                      titleContentColor = MaterialTheme.colorScheme.primary
                  )
-@@ -3181,3 +3209,173 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
+@@ -3181,3 +3215,219 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
          }
      }
  }
@@ -1227,6 +1311,52 @@ index 635b8df..37dbcd0 100644
 +                    onValueChange = { com.codetrio.spatialflow.ui.library.LibraryRowStyle.setAlpha(context, it) },
 +                    valueRange = 0.2f..1f
 +                )
++            }
++        },
++        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
++    )
++}
++
++// MOD: visualizer bar colour presets
++@OptIn(androidx.compose.foundation.layout.ExperimentalLayoutApi::class)
++@Composable
++private fun VisualizerColorRow() {
++    val context = LocalContext.current
++    val current = com.codetrio.spatialflow.service.VisualizerLevels.colorArgb
++    val presets = listOf(
++        "Accent" to null,
++        "White" to 0xFFFFFFFF.toInt(),
++        "Cyan" to 0xFF00E5FF.toInt(),
++        "Pink" to 0xFFFF4081.toInt(),
++        "Green" to 0xFF00E676.toInt(),
++        "Amber" to 0xFFFFC107.toInt(),
++        "Red" to 0xFFFF1744.toInt() // MOD
++    )
++    ListItem(
++        headlineContent = {
++            Column {
++                Text(text = "Visualizer colour", style = MaterialTheme.typography.bodyLarge)
++                Spacer(modifier = Modifier.height(8.dp))
++                androidx.compose.foundation.layout.FlowRow(
++                    horizontalArrangement = Arrangement.spacedBy(8.dp),
++                    verticalArrangement = Arrangement.spacedBy(8.dp)
++                ) {
++                    presets.forEach { (label, value) ->
++                        val selected = current == value
++                        Surface(
++                            shape = RoundedCornerShape(50),
++                            color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceVariant,
++                            contentColor = if (selected) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
++                            onClick = { com.codetrio.spatialflow.service.VisualizerLevels.setColor(context, value) }
++                        ) {
++                            Text(
++                                text = label,
++                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
++                                style = MaterialTheme.typography.labelLarge
++                            )
++                        }
++                    }
++                }
 +            }
 +        },
 +        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
@@ -2073,7 +2203,7 @@ index 0000000..9298fad
 +    }
 +}
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt b/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt
-index a2c13f6..35d945a 100644
+index a2c13f6..88b9707 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/ArtworkPager.kt
 @@ -24,6 +24,7 @@ import androidx.compose.ui.res.painterResource
@@ -2117,8 +2247,17 @@ index a2c13f6..35d945a 100644
                  SongItem.enhanceThumbnailUrl(rawUri.toString())
              } else if (!videoId.isNullOrEmpty()) {
                  "https://img.youtube.com/vi/$videoId/hqdefault.jpg"
+@@ -104,7 +118,7 @@ fun ArtworkPager(
+                         modifier = Modifier.fillMaxSize(),
+                         contentScale = ContentScale.Crop
+                     )
+-                } else {
++                } else if (artMode != "disabled") { // MOD: no placeholder frame when album art is disabled
+                     Box(
+                         modifier = Modifier
+                             .fillMaxSize()
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt b/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt
-index c7ac702..12a956e 100644
+index c7ac702..ae0b022 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/FullPlayer.kt
 @@ -318,23 +318,32 @@ fun FullPlayer(
@@ -2173,7 +2312,7 @@ index c7ac702..12a956e 100644
  
 +            VisualizerBars( // MOD: audio visualizer (off by default; toggle in Settings)
 +                modifier = Modifier.fillMaxWidth().height(40.dp).padding(horizontal = 24.dp),
-+                color = dynamicAccentColor.copy(alpha = 0.85f)
++                color = visualizerColor(dynamicAccentColor).copy(alpha = 0.85f) // MOD: user colour or accent
 +            )
 +            Spacer(modifier = Modifier.height(12.dp))
 +
@@ -2339,10 +2478,10 @@ index 0000000..db39a6b
 +}
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/player/VisualizerBars.kt b/app/src/main/java/com/codetrio/spatialflow/ui/player/VisualizerBars.kt
 new file mode 100644
-index 0000000..734a229
+index 0000000..4c89cab
 --- /dev/null
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/VisualizerBars.kt
-@@ -0,0 +1,32 @@
+@@ -0,0 +1,36 @@
 +package com.codetrio.spatialflow.ui.player
 +
 +import androidx.compose.foundation.Canvas
@@ -2375,6 +2514,10 @@ index 0000000..734a229
 +        }
 +    }
 +}
++
++/** MOD: the bar colour the user picked, or [fallback] (the player accent) if none. */
++fun visualizerColor(fallback: Color): Color =
++    VisualizerLevels.colorArgb?.let { Color(it) } ?: fallback
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt b/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt
 new file mode 100644
 index 0000000..daf9c9f
@@ -3225,9 +3368,22 @@ index 34bfe1f..7a948a2 100644
          loadLibrary()
      }
 diff --git a/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedViewModel.kt b/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedViewModel.kt
-index 7198db9..b95b917 100644
+index 7198db9..4572544 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedViewModel.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/viewmodel/PlayerSharedViewModel.kt
+@@ -905,9 +905,9 @@ class PlayerSharedViewModel @Inject constructor(
+                     val embedded = withContext(Dispatchers.IO) { song.getEmbeddedPicture(appContext) }
+                     _currentSongArtwork.value = embedded
+                     
+-                    val colors = extractColorsFromArtwork(song, embedded)
+-                    _miniPlayerBlendColor.value = colors.first
+-                    _playerBackgroundColor.value = colors.second
++                    // MOD: album-art colours no longer tint the player (accent or background)
++                    _miniPlayerBlendColor.value = 0
++                    _playerBackgroundColor.value = 0xFF0F0F0F.toInt()
+ 
+                     // Trigger exact real engagement likes count and watch history fetching
+                     fetchEngagementAndHistoryForSong(song)
 @@ -949,7 +949,7 @@ class PlayerSharedViewModel @Inject constructor(
      }
  
