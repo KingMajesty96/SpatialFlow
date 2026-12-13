@@ -685,10 +685,10 @@ index 0000000..ae1d1c6
 +}
 diff --git a/app/src/main/java/com/codetrio/spatialflow/service/VisualizerProcessor.kt b/app/src/main/java/com/codetrio/spatialflow/service/VisualizerProcessor.kt
 new file mode 100644
-index 0000000..c11a226
+index 0000000..9497b83
 --- /dev/null
 +++ b/app/src/main/java/com/codetrio/spatialflow/service/VisualizerProcessor.kt
-@@ -0,0 +1,142 @@
+@@ -0,0 +1,154 @@
 +package com.codetrio.spatialflow.service
 +
 +import android.content.Context
@@ -713,6 +713,7 @@ index 0000000..c11a226
 +    private const val KEY = "visualizer_enabled"
 +    private const val KEY_COLOR = "visualizer_color"
 +    private const val KEY_GLOW = "album_glow"
++    private const val KEY_GLOW_INTENSITY = "album_glow_intensity"
 +
 +    /** Bars on the full player. */
 +    @Volatile
@@ -721,6 +722,10 @@ index 0000000..c11a226
 +
 +    /** Album art glow on the full player. */
 +    var albumGlowOn: Boolean by mutableStateOf(false)
++        private set
++
++    /** Glow strength, 0.1 (faint) to 1.0 (strong). */
++    var glowIntensity: Float by mutableStateOf(0.5f)
 +        private set
 +
 +    /** Bar colour as ARGB, or null to follow the player accent. */
@@ -740,6 +745,7 @@ index 0000000..c11a226
 +        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 +        enabled = prefs.getBoolean(KEY, false)
 +        albumGlowOn = prefs.getBoolean(KEY_GLOW, false)
++        glowIntensity = prefs.getFloat(KEY_GLOW_INTENSITY, 0.5f).coerceIn(0.1f, 1f)
 +        colorArgb = if (prefs.contains(KEY_COLOR)) prefs.getInt(KEY_COLOR, 0) else null
 +    }
 +
@@ -753,6 +759,12 @@ index 0000000..c11a226
 +        albumGlowOn = on
 +        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean(KEY_GLOW, on).apply()
 +        if (!on) _bass.value = 0f // lets the glow redraw and hide
++    }
++
++    fun setGlowIntensity(context: Context, value: Float) {
++        val v = value.coerceIn(0.1f, 1f)
++        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat(KEY_GLOW_INTENSITY, v).apply()
++        glowIntensity = v
 +    }
 +
 +    fun setColor(context: Context, argb: Int?) {
@@ -1104,7 +1116,7 @@ index 623d10e..c5a91bd 100644
                  )
              }
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt
-index 635b8df..55429a3 100644
+index 635b8df..21ae41b 100644
 --- a/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/SettingsFragment.kt
 @@ -472,6 +472,9 @@ class SettingsViewModel(application: Application) : AndroidViewModel(application
@@ -1159,7 +1171,7 @@ index 635b8df..55429a3 100644
              .statusBarsPadding()
              .then(if (isLandscape) Modifier.padding(start = 88.dp) else Modifier)
              .nestedScroll(nestedScrollConnection)
-@@ -1698,6 +1711,26 @@ private fun AppearanceScreen(
+@@ -1698,6 +1711,28 @@ private fun AppearanceScreen(
                  add { HideNavLabelsRow(hideNavLabels, onHideNavLabelsChange) }
                  add { DynamicNavStyleRow(dynamicNavStyle, onDynamicNavStyleChange) }
              })
@@ -1177,16 +1189,18 @@ index 635b8df..55429a3 100644
 +            SettingsGroupCard(listOf { com.codetrio.spatialflow.ui.theme.CustomColorSettings() })
 +
 +            // MOD: visualizer and library row colour moved here from playback
-+            SettingsHeader("Visualizer & library")
++            SettingsHeader("Visualizer & Glow effect")
 +            SettingsGroupCard(buildList {
 +                add { VisualizerRow() }
 +                add { VisualizerColorRow() } // MOD
 +                add { AlbumGlowRow() } // MOD
++                add { GlowIntensityRow() } // MOD
++                add { LibraryRowStyleRow() } // MOD: colour and opacity for library rows
 +            })
          }
      }
  }
-@@ -1857,7 +1890,8 @@ private fun PlaybackScreen(
+@@ -1857,7 +1892,8 @@ private fun PlaybackScreen(
  
              SettingsHeader("Streaming Quality")
              SettingsGroupCard(listOf(
@@ -1196,7 +1210,7 @@ index 635b8df..55429a3 100644
              ))
              
              SettingsHeader("Audio Focus")
-@@ -2108,7 +2142,7 @@ private fun WhatsNewScreen(navController: androidx.navigation.NavController) {
+@@ -2108,7 +2144,7 @@ private fun WhatsNewScreen(navController: androidx.navigation.NavController) {
                  },
                  scrollBehavior = scrollBehavior,
                  colors = TopAppBarDefaults.largeTopAppBarColors(
@@ -1205,7 +1219,47 @@ index 635b8df..55429a3 100644
                      scrolledContainerColor = MaterialTheme.colorScheme.surfaceContainer,
                      titleContentColor = MaterialTheme.colorScheme.primary
                  )
-@@ -3181,3 +3215,248 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
+@@ -2241,12 +2277,18 @@ private fun AboutScreen(
+             Spacer(modifier = Modifier.height(24.dp))
+             
+             Text(
+-                text = stringResource(R.string.app_name),
++                text = "Majestic Audio",
+                 style = MaterialTheme.typography.displaySmall,
+                 color = MaterialTheme.colorScheme.onSurface,
+                 fontWeight = FontWeight.Bold,
+                 letterSpacing = (-0.5).sp
+             )
++            Text(
++                text = "By Rowland Calumpang",
++                style = MaterialTheme.typography.bodyMedium,
++                color = MaterialTheme.colorScheme.onSurfaceVariant,
++                modifier = Modifier.padding(top = 4.dp)
++            )
+             
+             // Version Pills
+             Row(
+@@ -3000,12 +3042,18 @@ private fun AppLogoSection(isLandscape: Boolean) {
+             modifier = Modifier.size(iconSize)
+         )
+         Text(
+-            text = stringResource(R.string.app_name),
++            text = "Majestic Audio",
+             style = MaterialTheme.typography.displayLarge,
+             color = MaterialTheme.colorScheme.primary,
+             fontSize = fontSize.sp,
+             letterSpacing = 0.sp
+         )
++        Text(
++            text = "By Rowland Calumpang",
++            style = MaterialTheme.typography.bodyMedium,
++            color = MaterialTheme.colorScheme.onSurfaceVariant,
++            modifier = Modifier.padding(top = 4.dp)
++        )
+         Text(
+             text = "© 2025 Shubham Karande",
+             style = MaterialTheme.typography.bodySmall,
+@@ -3181,3 +3229,276 @@ private fun FeedbackScreen(navController: androidx.navigation.NavController) {
          }
      }
  }
@@ -1372,7 +1426,7 @@ index 635b8df..55429a3 100644
 +                androidx.compose.material3.Slider(
 +                    value = alpha,
 +                    onValueChange = { com.codetrio.spatialflow.ui.library.LibraryRowStyle.setAlpha(context, it) },
-+                    valueRange = 0.2f..1f
++                    valueRange = 0f..1f
 +                )
 +            }
 +        },
@@ -1450,6 +1504,34 @@ index 635b8df..55429a3 100644
 +                    com.codetrio.spatialflow.service.VisualizerLevels.setAlbumGlow(context, it)
 +                }
 +            )
++        },
++        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
++    )
++}
++
++// MOD: album art glow strength
++@Composable
++private fun GlowIntensityRow() {
++    val context = LocalContext.current
++    var value by remember { mutableStateOf(com.codetrio.spatialflow.service.VisualizerLevels.glowIntensity) }
++    ListItem(
++        headlineContent = {
++            Column {
++                Text(text = "Glow intensity", style = MaterialTheme.typography.bodyLarge)
++                Text(
++                    text = "${(value * 100).toInt()}%",
++                    style = MaterialTheme.typography.labelLarge,
++                    color = MaterialTheme.colorScheme.onSurfaceVariant
++                )
++                androidx.compose.material3.Slider(
++                    value = value,
++                    onValueChange = {
++                        value = it
++                        com.codetrio.spatialflow.service.VisualizerLevels.setGlowIntensity(context, it)
++                    },
++                    valueRange = 0.1f..1f
++                )
++            }
 +        },
 +        colors = ListItemDefaults.colors(containerColor = Color.Transparent)
 +    )
@@ -1676,7 +1758,7 @@ index 8790c39..f869ef6 100644
              )
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryRowStyle.kt b/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryRowStyle.kt
 new file mode 100644
-index 0000000..adaa408
+index 0000000..b70c821
 --- /dev/null
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/library/LibraryRowStyle.kt
 @@ -0,0 +1,49 @@
@@ -1700,14 +1782,14 @@ index 0000000..adaa408
 +    /** ARGB colour, or null for the theme colour. */
 +    var argb: Int? by mutableStateOf(null)
 +        private set
-+    /** 0.2 (very see-through) to 1.0 (solid). */
++    /** 0.0 (fully transparent) to 1.0 (solid). */
 +    var alpha: Float by mutableStateOf(1f)
 +        private set
 +
 +    fun init(context: Context) {
 +        val prefs = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
 +        argb = if (prefs.contains(KEY_COLOR)) prefs.getInt(KEY_COLOR, 0) else null
-+        alpha = prefs.getFloat(KEY_ALPHA, 1f).coerceIn(0.2f, 1f)
++        alpha = prefs.getFloat(KEY_ALPHA, 1f).coerceIn(0f, 1f)
 +    }
 +
 +    fun setColor(context: Context, value: Int?) {
@@ -1718,7 +1800,7 @@ index 0000000..adaa408
 +    }
 +
 +    fun setAlpha(context: Context, value: Float) {
-+        val v = value.coerceIn(0.2f, 1f)
++        val v = value.coerceIn(0f, 1f)
 +        context.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putFloat(KEY_ALPHA, v).apply()
 +        alpha = v
 +    }
@@ -2575,10 +2657,10 @@ index 0000000..db39a6b
 +}
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/player/VisualizerBars.kt b/app/src/main/java/com/codetrio/spatialflow/ui/player/VisualizerBars.kt
 new file mode 100644
-index 0000000..a5576eb
+index 0000000..c2585ce
 --- /dev/null
 +++ b/app/src/main/java/com/codetrio/spatialflow/ui/player/VisualizerBars.kt
-@@ -0,0 +1,63 @@
+@@ -0,0 +1,67 @@
 +package com.codetrio.spatialflow.ui.player
 +
 +import androidx.compose.foundation.Canvas
@@ -2617,7 +2699,8 @@ index 0000000..a5576eb
 +    VisualizerLevels.colorArgb?.let { Color(it) } ?: fallback
 +
 +/**
-+ * MOD: soft glow behind the album art. Colour from the visualizer colour; it swells with the bass.
++ * MOD: soft glow behind the album art. Same rounded-square shape as the art frame,
++ * colour from the visualizer colour, swells with the bass, and reaches only a short way out.
 + * Draws nothing when the album art glow is off.
 + */
 +@Composable
@@ -2629,17 +2712,20 @@ index 0000000..a5576eb
 +    )
 +    if (!VisualizerLevels.albumGlowOn) return
 +    Canvas(modifier = modifier) {
-+        val center = androidx.compose.ui.geometry.Offset(size.width / 2f, size.height / 2f)
-+        val radius = size.minDimension * (0.75f + 0.25f * beat)
-+        drawCircle(
-+            brush = androidx.compose.ui.graphics.Brush.radialGradient(
-+                colors = listOf(color.copy(alpha = 0.10f + 0.45f * beat), color.copy(alpha = 0f)),
-+                center = center,
-+                radius = radius
-+            ),
-+            radius = radius,
-+            center = center
-+        )
++        val layers = 6
++        val reach = size.minDimension * (0.02f + 0.03f * beat) // short reach
++        val corner = size.minDimension * 0.07f                  // approximates the art frame corner
++        for (k in 1..layers) {
++            val grow = reach * (k / layers.toFloat())
++            drawRoundRect(
++                color = color.copy(
++                    alpha = ((0.10f + 0.45f * beat) / layers * VisualizerLevels.glowIntensity * 2f).coerceAtMost(1f)
++                ),
++                topLeft = Offset(-grow, -grow),
++                size = Size(size.width + 2f * grow, size.height + 2f * grow),
++                cornerRadius = CornerRadius(corner + grow)
++            )
++        }
 +    }
 +}
 diff --git a/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt b/app/src/main/java/com/codetrio/spatialflow/ui/theme/AlbumArtOptions.kt
@@ -5539,6 +5625,18 @@ RVDt<~ML|QpLDn+j{{WB6zjFWp
 literal 0
 HcmV?d00001
 
+diff --git a/app/src/main/res/values/strings.xml b/app/src/main/res/values/strings.xml
+index 7554191..319e130 100644
+--- a/app/src/main/res/values/strings.xml
++++ b/app/src/main/res/values/strings.xml
+@@ -1,6 +1,6 @@
+ <?xml version="1.0" encoding="utf-8"?>
+ <resources> <!-- App name -->
+-    <string name="app_name">SpatialFlow</string> <!-- Bottom tabs -->
++    <string name="app_name">Majestic Audio</string> <!-- Bottom tabs -->
+     <string name="tab_library">Library</string>
+     <string name="tab_explore">Explore</string>
+     <string name="tab_effects">Effects</string>
 diff --git a/gradle.properties b/gradle.properties
 index e308b61..c61365b 100644
 --- a/gradle.properties
